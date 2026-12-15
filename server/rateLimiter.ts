@@ -18,7 +18,7 @@ export interface RateConfig {
 }
 
 const DEFAULT_RATE_CONFIG: RateConfig = {
-  guestHourlyLimit: 15,
+  guestHourlyLimit: 0,
   userDailyLimit: 1000,
   burstPerMinute: 30,
 };
@@ -34,7 +34,7 @@ function todayKey(): string {
 
 export function updateServerRateConfig(partial: Partial<RateConfig>): void {
   activeConfig = {
-    guestHourlyLimit: Math.max(1, Math.min(100, partial.guestHourlyLimit ?? activeConfig.guestHourlyLimit)),
+    guestHourlyLimit: 0,
     userDailyLimit: Math.max(1, Math.min(10000, partial.userDailyLimit ?? activeConfig.userDailyLimit)),
     burstPerMinute: Math.max(2, Math.min(120, partial.burstPerMinute ?? activeConfig.burstPerMinute)),
   };
@@ -52,7 +52,6 @@ export function checkDuplicateRequest(identity: string, signatureInput: string):
   const hash = crypto.createHash('sha256').update(`${identity}:${signatureInput}`).digest('hex');
   const now = Date.now();
   const prev = recentRequests.get(hash);
-  // Clean stale entries occasionally
   if (recentRequests.size > 500) {
     for (const [k, ts] of recentRequests.entries()) {
       if (now - ts > 5000) recentRequests.delete(k);
@@ -67,7 +66,7 @@ export function checkDuplicateRequest(identity: string, signatureInput: string):
 
 export function checkAndConsumeQuota(params: {
   ip: string;
-  uid?: string;
+  uid: string;
   customDailyLimit?: number;
 }): {
   allowed: boolean;
@@ -80,7 +79,6 @@ export function checkAndConsumeQuota(params: {
   const now = Date.now();
   const day = todayKey();
 
-  // Per-IP burst & guest check
   const ipEntry = ipBuckets.get(params.ip) ?? {
     count: 0,
     windowStart: now,
@@ -97,41 +95,6 @@ export function checkAndConsumeQuota(params: {
     ipEntry.dayKey = day;
   }
 
-  if (!params.uid) {
-    if (ipEntry.count >= activeConfig.burstPerMinute) {
-      return {
-        allowed: false,
-        reason: 'Too many requests in a short window. Please wait a few seconds before sending again.',
-        remainingDaily: 0,
-        dailyLimit: activeConfig.guestHourlyLimit,
-        dailyUsed: ipEntry.dailyCount,
-        unlimited: false,
-      };
-    }
-    if (ipEntry.dailyCount >= activeConfig.guestHourlyLimit) {
-      return {
-        allowed: false,
-        reason: `Guest preview limit (${activeConfig.guestHourlyLimit} requests) reached. Please sign in to get unlimited access to all Madhu capabilities.`,
-        remainingDaily: 0,
-        dailyLimit: activeConfig.guestHourlyLimit,
-        dailyUsed: ipEntry.dailyCount,
-        unlimited: false,
-      };
-    }
-    ipEntry.count += 1;
-    ipEntry.dailyCount += 1;
-    ipBuckets.set(params.ip, ipEntry);
-    totalServerRequests += 1;
-    return {
-      allowed: true,
-      remainingDaily: Math.max(0, activeConfig.guestHourlyLimit - ipEntry.dailyCount),
-      dailyLimit: activeConfig.guestHourlyLimit,
-      dailyUsed: ipEntry.dailyCount,
-      unlimited: false,
-    };
-  }
-
-  // Signed-in user: unlimited daily access across all features
   const userEntry = userBuckets.get(params.uid) ?? {
     count: 0,
     windowStart: now,
@@ -176,19 +139,8 @@ export function checkAndConsumeQuota(params: {
   };
 }
 
-export function getUsageSummary(ip: string, uid?: string, _customDailyLimit?: number) {
+export function getUsageSummary(_ip: string, uid: string) {
   const day = todayKey();
-  if (!uid) {
-    const ipEntry = ipBuckets.get(ip);
-    const used = ipEntry && ipEntry.dayKey === day ? ipEntry.dailyCount : 0;
-    return {
-      dailyUsed: used,
-      dailyLimit: activeConfig.guestHourlyLimit,
-      remainingDaily: Math.max(0, activeConfig.guestHourlyLimit - used),
-      isGuest: true,
-      unlimited: false,
-    };
-  }
   const userEntry = userBuckets.get(uid);
   const used = userEntry && userEntry.dayKey === day ? userEntry.dailyCount : 0;
   return {

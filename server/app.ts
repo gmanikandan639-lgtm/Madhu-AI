@@ -1,7 +1,13 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
-import { verifyFirebaseBearer, requireAdmin, type RequestWithAuth } from './authMiddleware.ts';
+import {
+  verifyFirebaseBearer,
+  requireVerifiedIfPolicyEnabled,
+  requireAdmin,
+  type RequestWithAuth,
+} from './authMiddleware.ts';
+import { adminStore } from './adminStore.ts';
 import { classifyPrompt } from './classifier.ts';
 import {
   checkAndConsumeQuota,
@@ -116,6 +122,7 @@ export function createApiApp(): express.Express {
   });
 
   app.get('/api/health', (_req, res) => {
+    const settings = adminStore.getSettings();
     res.json({
       success: true,
       message: 'Service healthy',
@@ -123,18 +130,120 @@ export function createApiApp(): express.Express {
         ok: true,
         service: 'madhu-assistant',
         geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+        requireEmailVerification: settings.requireEmailVerification,
+      },
+    });
+  });
+
+  app.post('/api/auth/session', verifyFirebaseBearer, (req: RequestWithAuth, res) => {
+    const authUser = req.authUser!;
+    const body = (req.body || {}) as {
+      fullName?: string;
+      mobileNumber?: string;
+      photoURL?: string;
+    };
+    const userRecord = adminStore.syncUserSession({
+      uid: authUser.uid,
+      email: authUser.email,
+      emailVerified: authUser.emailVerified,
+      provider: authUser.provider,
+      fullName: typeof body.fullName === 'string' ? body.fullName : undefined,
+      mobileNumber: typeof body.mobileNumber === 'string' ? body.mobileNumber : undefined,
+      photoURL: typeof body.photoURL === 'string' ? body.photoURL : undefined,
+    });
+    res.json({
+      success: true,
+      message: 'Session synchronized',
+      data: {
+        user: userRecord,
+        isAdmin: authUser.isAdmin,
+        settings: adminStore.getSettings(),
+        setupStatus: adminStore.isSetupAvailable(),
+      },
+    });
+  });
+
+  app.get('/api/auth/me', verifyFirebaseBearer, (req: RequestWithAuth, res) => {
+    const authUser = req.authUser!;
+    let userRecord = adminStore.getUser(authUser.uid);
+    if (!userRecord) {
+      userRecord = adminStore.syncUserSession({
+        uid: authUser.uid,
+        email: authUser.email,
+        emailVerified: authUser.emailVerified,
+        provider: authUser.provider,
+      });
+    }
+    res.json({
+      success: true,
+      message: 'User session verified',
+      data: {
+        user: userRecord,
+        isAdmin: authUser.isAdmin,
+        settings: adminStore.getSettings(),
+        setupStatus: adminStore.isSetupAvailable(),
+      },
+    });
+  });
+
+  const adminSetupFailures = new Map<string, { count: number; resetAt: number }>();
+
+  app.post('/api/admin/setup', verifyFirebaseBearer, (req: RequestWithAuth, res) => {
+    const authUser = req.authUser!;
+    const attemptKey = `${authUser.uid}:${getClientIp(req)}`;
+    const now = Date.now();
+    const record = adminSetupFailures.get(attemptKey);
+    if (record && now < record.resetAt && record.count >= 5) {
+      res.status(429).json({
+        success: false,
+        message: 'Too many setup attempts',
+        error: 'Too many failed administrator setup attempts. Please try again in 15 minutes.',
+      });
+      return;
+    }
+
+    const { setupKey } = (req.body || {}) as { setupKey?: string };
+    if (!setupKey || typeof setupKey !== 'string') {
+      res.status(400).json({
+        success: false,
+        message: 'Setup key required',
+        error: 'Please enter the administrator setup key or passphrase.',
+      });
+      return;
+    }
+
+    const result = adminStore.claimInitialAdmin({
+      uid: authUser.uid,
+      email: authUser.email,
+      emailVerified: authUser.emailVerified,
+      setupKey,
+    });
+
+    if (!result.ok) {
+      const nextCount = record && now < record.resetAt ? record.count + 1 : 1;
+      adminSetupFailures.set(attemptKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
+      res.status(403).json({
+        success: false,
+        message: 'Administrator setup rejected',
+        error: result.error || 'Unable to claim administrator access.',
+      });
+      return;
+    }
+
+    adminSetupFailures.delete(attemptKey);
+    res.json({
+      success: true,
+      message: 'Administrator privileges configured on server',
+      data: {
+        isAdmin: true,
+        user: adminStore.getUser(authUser.uid),
       },
     });
   });
 
   app.get('/api/usage', verifyFirebaseBearer, (req: RequestWithAuth, res) => {
     const ip = getClientIp(req);
-    const customLimit = Number(req.query.dailyLimit);
-    const summary = getUsageSummary(
-      ip,
-      req.authUser?.uid,
-      Number.isFinite(customLimit) && customLimit > 0 ? customLimit : undefined
-    );
+    const summary = getUsageSummary(ip, req.authUser!.uid);
     res.json({
       success: true,
       message: 'Usage fetched successfully',
@@ -145,10 +254,22 @@ export function createApiApp(): express.Express {
   app.post(
     '/api/chat',
     verifyFirebaseBearer,
+    requireVerifiedIfPolicyEnabled,
     upload.array('files', 3),
     async (req: RequestWithAuth, res) => {
       const ip = getClientIp(req);
+      const authUser = req.authUser!;
       try {
+        const settings = adminStore.getSettings();
+        if (settings.maintenanceMode && !authUser.isAdmin) {
+          res.status(503).json({
+            success: false,
+            message: 'Maintenance mode active',
+            error: 'Madhu AI is temporarily in maintenance mode. Please try again shortly.',
+          });
+          return;
+        }
+
         const body = (req.body || {}) as Record<string, unknown>;
         const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
         const requestedMode = typeof body.mode === 'string' ? body.mode : 'auto';
@@ -174,7 +295,7 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        const identity = req.authUser?.uid || ip;
+        const identity = authUser.uid;
         if (actionType === 'normal' && checkDuplicateRequest(identity, `${requestedMode}:${prompt.slice(0, 200)}`)) {
           res.status(429).json({
             success: false,
@@ -186,7 +307,7 @@ export function createApiApp(): express.Express {
 
         const quota = checkAndConsumeQuota({
           ip,
-          uid: req.authUser?.uid,
+          uid: authUser.uid,
           customDailyLimit: Number.isFinite(customDailyLimit) && customDailyLimit > 0 ? customDailyLimit : undefined,
         });
         if (!quota.allowed) {
@@ -251,6 +372,8 @@ export function createApiApp(): express.Express {
           actionType,
         });
 
+        adminStore.recordUserActivity(authUser.uid, parsedAttachments.length);
+
         res.json({
           success: true,
           message: 'Response generated successfully',
@@ -266,7 +389,7 @@ export function createApiApp(): express.Express {
               dailyUsed: quota.dailyUsed,
               dailyLimit: quota.dailyLimit,
               remainingDaily: quota.remainingDaily,
-              isGuest: !req.authUser?.uid,
+              isGuest: false,
               unlimited: quota.unlimited,
             },
           },
@@ -283,25 +406,30 @@ export function createApiApp(): express.Express {
     }
   );
 
-  app.post('/api/translate', verifyFirebaseBearer, async (req: RequestWithAuth, res) => {
-    const ip = getClientIp(req);
-    try {
-      const { text, targetLanguage, tone } = (req.body || {}) as {
-        text?: string;
-        targetLanguage?: string;
-        tone?: 'formal' | 'conversational' | 'professional';
-      };
+  app.post(
+    '/api/translate',
+    verifyFirebaseBearer,
+    requireVerifiedIfPolicyEnabled,
+    async (req: RequestWithAuth, res) => {
+      const ip = getClientIp(req);
+      const authUser = req.authUser!;
+      try {
+        const { text, targetLanguage, tone } = (req.body || {}) as {
+          text?: string;
+          targetLanguage?: string;
+          tone?: 'formal' | 'conversational' | 'professional';
+        };
 
-      if (!text || typeof text !== 'string' || !targetLanguage || typeof targetLanguage !== 'string') {
-        res.status(400).json({
-          success: false,
-          message: 'Invalid translation request',
-          error: 'Both text and targetLanguage are required.',
-        });
-        return;
-      }
+        if (!text || typeof text !== 'string' || !targetLanguage || typeof targetLanguage !== 'string') {
+          res.status(400).json({
+            success: false,
+            message: 'Invalid translation request',
+            error: 'Both text and targetLanguage are required.',
+          });
+          return;
+        }
 
-      const quota = checkAndConsumeQuota({ ip, uid: req.authUser?.uid });
+        const quota = checkAndConsumeQuota({ ip, uid: authUser.uid });
       if (!quota.allowed) {
         res.status(429).json({
           success: false,
@@ -316,6 +444,8 @@ export function createApiApp(): express.Express {
         targetLanguage: targetLanguage.slice(0, 40),
         tone,
       });
+
+      adminStore.recordUserActivity(authUser.uid, 0);
 
       res.json({
         success: true,
@@ -336,9 +466,11 @@ export function createApiApp(): express.Express {
   app.post(
     '/api/analyze-file',
     verifyFirebaseBearer,
+    requireVerifiedIfPolicyEnabled,
     upload.single('file'),
     async (req: RequestWithAuth, res) => {
       const ip = getClientIp(req);
+      const authUser = req.authUser!;
       try {
         if (!req.file) {
           res.status(400).json({
@@ -349,7 +481,7 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        const quota = checkAndConsumeQuota({ ip, uid: req.authUser?.uid });
+        const quota = checkAndConsumeQuota({ ip, uid: authUser.uid });
         if (!quota.allowed) {
           res.status(429).json({
             success: false,
@@ -379,6 +511,8 @@ export function createApiApp(): express.Express {
           classification,
         });
 
+        adminStore.recordUserActivity(authUser.uid, 1);
+
         res.json({
           success: true,
           message: 'File analyzed successfully',
@@ -406,72 +540,153 @@ export function createApiApp(): express.Express {
     }
   );
 
-  app.post('/api/image', verifyFirebaseBearer, async (req: RequestWithAuth, res) => {
-    const ip = getClientIp(req);
-    try {
-      const { prompt, aspectRatio } = (req.body || {}) as { prompt?: string; aspectRatio?: string };
-      if (!prompt || typeof prompt !== 'string' || prompt.trim().length < 3) {
-        res.status(400).json({
-          success: false,
-          message: 'Invalid image prompt',
-          error: 'Please describe the image you want to create.',
-        });
-        return;
-      }
+  app.post(
+    '/api/image',
+    verifyFirebaseBearer,
+    requireVerifiedIfPolicyEnabled,
+    async (req: RequestWithAuth, res) => {
+      const ip = getClientIp(req);
+      const authUser = req.authUser!;
+      try {
+        const settings = adminStore.getSettings();
+        if (!settings.allowImageGen && !authUser.isAdmin) {
+          res.status(403).json({
+            success: false,
+            message: 'Image generation disabled',
+            error: 'AI image generation is currently disabled by administrator settings.',
+          });
+          return;
+        }
 
-      const quota = checkAndConsumeQuota({ ip, uid: req.authUser?.uid });
-      if (!quota.allowed) {
-        res.status(429).json({
-          success: false,
-          message: 'Usage limit reached',
-          error: quota.reason || 'Rate limit exceeded.',
-        });
-        return;
-      }
+        const { prompt, aspectRatio } = (req.body || {}) as { prompt?: string; aspectRatio?: string };
+        if (!prompt || typeof prompt !== 'string' || prompt.trim().length < 3) {
+          res.status(400).json({
+            success: false,
+            message: 'Invalid image prompt',
+            error: 'Please describe the image you want to create.',
+          });
+          return;
+        }
 
-      const imgResult = await generateImageWithMadhu({
-        prompt: prompt.trim().slice(0, 2000),
-        aspectRatio,
-      });
-      res.json({
-        success: true,
-        message: imgResult.message,
-        data: { ...imgResult, usage: quota },
-      });
-    } catch (err) {
-      recordServerError();
-      const formatted = formatGeminiErrorMessage(err);
-      res.status(formatted.status).json({
-        success: false,
-        message: formatted.message,
-        error: formatted.error,
-      });
+        const quota = checkAndConsumeQuota({ ip, uid: authUser.uid });
+        if (!quota.allowed) {
+          res.status(429).json({
+            success: false,
+            message: 'Usage limit reached',
+            error: quota.reason || 'Rate limit exceeded.',
+          });
+          return;
+        }
+
+        const imgResult = await generateImageWithMadhu({
+          prompt: prompt.trim().slice(0, 2000),
+          aspectRatio,
+        });
+        adminStore.recordUserActivity(authUser.uid, 0);
+        res.json({
+          success: true,
+          message: imgResult.message,
+          data: { ...imgResult, usage: quota },
+        });
+      } catch (err) {
+        recordServerError();
+        const formatted = formatGeminiErrorMessage(err);
+        res.status(formatted.status).json({
+          success: false,
+          message: formatted.message,
+          error: formatted.error,
+        });
+      }
     }
-  });
+  );
 
   app.get('/api/admin/metrics', verifyFirebaseBearer, requireAdmin, (_req, res) => {
+    const users = adminStore.listUsers();
     res.json({
       success: true,
       message: 'Admin metrics fetched successfully',
-      data: getAdminMetrics(),
+      data: {
+        ...getAdminMetrics(),
+        totalRegisteredUsers: users.length,
+        activeAccounts: users.filter((u) => u.accountStatus === 'active').length,
+        deactivatedAccounts: users.filter((u) => u.accountStatus === 'deactivated').length,
+        settings: adminStore.getSettings(),
+      },
     });
   });
 
-  app.post('/api/admin/config', verifyFirebaseBearer, requireAdmin, (req, res) => {
-    const { userDailyLimit, guestHourlyLimit, burstPerMinute } = (req.body || {}) as {
+  app.get('/api/admin/users', verifyFirebaseBearer, requireAdmin, (_req, res) => {
+    res.json({
+      success: true,
+      message: 'Registered users fetched successfully',
+      data: { users: adminStore.listUsers() },
+    });
+  });
+
+  app.post('/api/admin/users/:uid/status', verifyFirebaseBearer, requireAdmin, (req: RequestWithAuth, res) => {
+    const targetUid = String(req.params.uid || '').trim();
+    const { accountStatus } = (req.body || {}) as { accountStatus?: string };
+    if (accountStatus !== 'active' && accountStatus !== 'deactivated') {
+      res.status(400).json({
+        success: false,
+        message: 'Invalid account status',
+        error: 'accountStatus must be "active" or "deactivated".',
+      });
+      return;
+    }
+    const result = adminStore.setUserAccountStatus(targetUid, accountStatus, req.authUser!.uid);
+    if (!result.ok) {
+      res.status(400).json({
+        success: false,
+        message: 'Unable to update account status',
+        error: result.error || 'Failed to update status.',
+      });
+      return;
+    }
+    res.json({
+      success: true,
+      message: `User account ${accountStatus === 'active' ? 'activated' : 'deactivated'} successfully`,
+      data: { user: result.user },
+    });
+  });
+
+  app.post('/api/admin/config', verifyFirebaseBearer, requireAdmin, (req: RequestWithAuth, res) => {
+    const {
+      userDailyLimit,
+      guestHourlyLimit,
+      burstPerMinute,
+      maxFileSizeMb,
+      allowImageGen,
+      maintenanceMode,
+      requireEmailVerification,
+    } = (req.body || {}) as {
       userDailyLimit?: number;
       guestHourlyLimit?: number;
       burstPerMinute?: number;
+      maxFileSizeMb?: number;
+      allowImageGen?: boolean;
+      maintenanceMode?: boolean;
+      requireEmailVerification?: boolean;
     };
     updateServerRateConfig({
       userDailyLimit,
       guestHourlyLimit,
       burstPerMinute,
     });
+    const updatedSettings = adminStore.updateSettings(
+      {
+        dailyFreeLimit: userDailyLimit,
+        maxFileSizeMb,
+        allowImageGen,
+        maintenanceMode,
+        requireEmailVerification,
+      },
+      req.authUser!.uid
+    );
     res.json({
       success: true,
       message: 'Configuration updated successfully',
-      data: { ok: true, metrics: getAdminMetrics() },
+      data: { ok: true, metrics: getAdminMetrics(), settings: updatedSettings },
     });
   });
 

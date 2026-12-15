@@ -9,6 +9,42 @@ export interface UsageInfo {
   unlimited?: boolean;
 }
 
+export interface ManagedUserRecord {
+  uid: string;
+  fullName: string;
+  email: string;
+  mobileNumber: string;
+  photoURL: string;
+  provider: string;
+  role: 'user' | 'admin';
+  accountStatus: 'active' | 'deactivated';
+  emailVerified: boolean;
+  createdAt: string;
+  lastLogin: string;
+  totalRequests: number;
+  totalFilesProcessed: number;
+}
+
+export interface ServerSettingsResponse {
+  dailyFreeLimit: number;
+  maxFileSizeMb: number;
+  allowImageGen: boolean;
+  maintenanceMode: boolean;
+  requireEmailVerification: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface AuthSessionResponse {
+  user: ManagedUserRecord;
+  isAdmin: boolean;
+  settings: ServerSettingsResponse;
+  setupStatus: {
+    adminClaimed: boolean;
+    envKeyConfigured: boolean;
+  };
+}
+
 export interface ChatApiResponse {
   taskType: string;
   taskLabel: string;
@@ -41,9 +77,12 @@ function buildApiUrl(path: string): string {
   return `${API_BASE}${normalized}`;
 }
 
-async function authHeaders(): Promise<Record<string, string>> {
-  const token = await getFreshIdToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+async function authHeaders(forceRefresh = false): Promise<Record<string, string>> {
+  const token = await getFreshIdToken(forceRefresh);
+  if (!token) {
+    throw new Error('Authentication required. Please sign in to continue.');
+  }
+  return { Authorization: `Bearer ${token}` };
 }
 
 /**
@@ -119,10 +158,55 @@ export async function safeFetchJson<T>(path: string, init?: RequestInit): Promis
   return parsed as unknown as T;
 }
 
-export async function fetchServerUsage(dailyLimit?: number): Promise<UsageInfo> {
+export async function fetchHealthPolicyApi(): Promise<{
+  ok: boolean;
+  geminiConfigured: boolean;
+  requireEmailVerification: boolean;
+}> {
+  return safeFetchJson('/api/health');
+}
+
+export async function syncAuthSessionApi(params?: {
+  fullName?: string;
+  mobileNumber?: string;
+  photoURL?: string;
+  forceRefresh?: boolean;
+}): Promise<AuthSessionResponse> {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(await authHeaders(Boolean(params?.forceRefresh))),
+  };
+  return safeFetchJson<AuthSessionResponse>('/api/auth/session', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      fullName: params?.fullName,
+      mobileNumber: params?.mobileNumber,
+      photoURL: params?.photoURL,
+    }),
+  });
+}
+
+export async function fetchAuthMeApi(forceRefresh = false): Promise<AuthSessionResponse> {
+  const headers = await authHeaders(forceRefresh);
+  return safeFetchJson<AuthSessionResponse>('/api/auth/me', { headers });
+}
+
+export async function setupInitialAdminApi(setupKey: string): Promise<{ isAdmin: boolean }> {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(await authHeaders(true)),
+  };
+  return safeFetchJson<{ isAdmin: boolean }>('/api/admin/setup', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ setupKey }),
+  });
+}
+
+export async function fetchServerUsage(): Promise<UsageInfo> {
   const headers = await authHeaders();
-  const qs = dailyLimit ? `?dailyLimit=${dailyLimit}` : '';
-  return safeFetchJson<UsageInfo>(`/api/usage${qs}`, { headers });
+  return safeFetchJson<UsageInfo>('/api/usage', { headers });
 }
 
 export async function sendChatRequest(params: {
@@ -220,6 +304,10 @@ export async function fetchAdminMetricsApi() {
     totalErrors: number;
     activeUsersToday: number;
     activeIpsToday: number;
+    totalRegisteredUsers: number;
+    activeAccounts: number;
+    deactivatedAccounts: number;
+    settings: ServerSettingsResponse;
     rateConfig: {
       guestHourlyLimit: number;
       userDailyLimit: number;
@@ -228,16 +316,40 @@ export async function fetchAdminMetricsApi() {
   }>('/api/admin/metrics', { headers });
 }
 
+export async function fetchAdminUsersApi() {
+  const headers = await authHeaders();
+  return safeFetchJson<{ users: ManagedUserRecord[] }>('/api/admin/users', { headers });
+}
+
+export async function toggleUserAccountStatusApi(
+  targetUid: string,
+  accountStatus: 'active' | 'deactivated'
+) {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(await authHeaders()),
+  };
+  return safeFetchJson<{ user: ManagedUserRecord }>(`/api/admin/users/${encodeURIComponent(targetUid)}/status`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ accountStatus }),
+  });
+}
+
 export async function updateAdminRateConfigApi(config: {
   userDailyLimit: number;
   guestHourlyLimit: number;
   burstPerMinute: number;
+  maxFileSizeMb: number;
+  allowImageGen: boolean;
+  maintenanceMode: boolean;
+  requireEmailVerification: boolean;
 }) {
   const headers = {
     'Content-Type': 'application/json',
     ...(await authHeaders()),
   };
-  return safeFetchJson<{ ok: boolean }>('/api/admin/config', {
+  return safeFetchJson<{ ok: boolean; settings: ServerSettingsResponse }>('/api/admin/config', {
     method: 'POST',
     headers,
     body: JSON.stringify(config),

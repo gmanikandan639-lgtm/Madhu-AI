@@ -2,22 +2,42 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Public-safe user profile preferences and metadata.",
+      "description": "Authenticated user account, profile details, preferences, role, and account status.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "displayName": { "type": "string", "maxLength": 120 },
-        "photoURL": { "type": "string", "maxLength": 500 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "mobileNumber": { "type": "string", "maxLength": 30 },
+        "photoURL": { "type": "string", "maxLength": 8000 },
+        "provider": { "type": "string", "maxLength": 40 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "accountStatus": { "type": "string", "enum": ["active", "deactivated"] },
+        "emailVerified": { "type": "boolean" },
         "preferredLanguage": { "type": "string", "maxLength": 40 },
         "theme": { "type": "string", "enum": ["dark", "light"] },
         "createdAt": { "type": "string", "format": "date-time" },
+        "lastLogin": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["uid", "displayName", "preferredLanguage", "theme", "createdAt", "updatedAt"]
+      "required": [
+        "uid",
+        "fullName",
+        "email",
+        "provider",
+        "role",
+        "accountStatus",
+        "emailVerified",
+        "preferredLanguage",
+        "theme",
+        "createdAt",
+        "lastLogin",
+        "updatedAt"
+      ]
     },
     "UserPrivateInfo": {
       "title": "UserPrivateInfo",
-      "description": "Isolated PII and usage quota metrics for a user.",
+      "description": "Private daily and cumulative usage statistics for an authenticated user.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -32,7 +52,7 @@
     },
     "ChatSession": {
       "title": "ChatSession",
-      "description": "A user conversation session with Madhu.",
+      "description": "A private conversation session stored under users/{userId}/chats/{chatId}.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -48,7 +68,7 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "An individual message inside a chat session.",
+      "description": "An individual message inside a user's private chat session.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -66,9 +86,9 @@
       },
       "required": ["id", "chatId", "userId", "role", "content", "taskType", "taskLabel", "feedback", "artifactType", "createdAt"]
     },
-    "SavedFile": {
-      "title": "SavedFile",
-      "description": "Generated or analyzed file metadata and compact payload owned by the user.",
+    "UserDocument": {
+      "title": "UserDocument",
+      "description": "Private generated or edited document owned by userId under users/{userId}/documents/{documentId}.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -99,17 +119,26 @@
     },
     "AppConfig": {
       "title": "AppConfig",
-      "description": "Admin-controlled free-tier usage limits and system toggles.",
+      "description": "Admin-controlled application limits and verification policies.",
       "type": "object",
       "properties": {
         "dailyFreeLimit": { "type": "number" },
         "maxFileSizeMb": { "type": "number" },
         "allowImageGen": { "type": "boolean" },
         "maintenanceMode": { "type": "boolean" },
+        "requireEmailVerification": { "type": "boolean" },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["dailyFreeLimit", "maxFileSizeMb", "allowImageGen", "maintenanceMode", "updatedBy", "updatedAt"]
+      "required": [
+        "dailyFreeLimit",
+        "maxFileSizeMb",
+        "allowImageGen",
+        "maintenanceMode",
+        "requireEmailVerification",
+        "updatedBy",
+        "updatedAt"
+      ]
     },
     "AdminRecord": {
       "title": "AdminRecord",
@@ -130,27 +159,27 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "Private PII and daily usage quota info for userId."
+      "description": "Private usage quota info for userId."
     },
-    "/chats/{chatId}": {
+    "/users/{userId}/chats/{chatId}": {
       "schema": { "$ref": "#/entities/ChatSession" },
-      "description": "Chat sessions owned by userId."
+      "description": "Private chat sessions owned by userId."
     },
-    "/chats/{chatId}/messages/{messageId}": {
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
-      "description": "Messages inside a chat session."
+      "description": "Messages inside a user's private chat session."
     },
-    "/savedFiles/{fileId}": {
-      "schema": { "$ref": "#/entities/SavedFile" },
-      "description": "Saved generated/uploaded file records owned by userId."
+    "/users/{userId}/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/UserDocument" },
+      "description": "Private generated or edited documents owned by userId."
     },
-    "/feedback/{feedbackId}": {
+    "/users/{userId}/feedback/{feedbackId}": {
       "schema": { "$ref": "#/entities/MessageFeedback" },
-      "description": "Like/dislike feedback records."
+      "description": "Private feedback records owned by userId."
     },
     "/appConfig/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },
-      "description": "Global application limits and settings controlled by admins."
+      "description": "Global application settings controlled by admins."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

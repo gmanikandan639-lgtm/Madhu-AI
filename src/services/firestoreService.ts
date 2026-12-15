@@ -13,16 +13,22 @@ import {
   where,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, getAuthProviderLabel, handleFirestoreError, OperationType } from './firebase';
 
 export interface UserProfileRecord {
   uid: string;
-  displayName: string;
+  fullName: string;
+  email: string;
+  mobileNumber?: string;
   photoURL?: string;
+  provider: string;
+  role: 'user' | 'admin';
+  accountStatus: 'active' | 'deactivated';
+  emailVerified: boolean;
   preferredLanguage: string;
   theme: 'dark' | 'light';
-  createdAt?: Timestamp;
-  updatedAt?: Timestamp;
+  createdAtMs: number;
+  lastLoginMs: number;
 }
 
 export interface UserPrivateStats {
@@ -77,14 +83,16 @@ export interface AppConfigRecord {
   maxFileSizeMb: number;
   allowImageGen: boolean;
   maintenanceMode: boolean;
+  requireEmailVerification: boolean;
   updatedBy: string;
 }
 
 export const DEFAULT_APP_CONFIG: AppConfigRecord = {
-  dailyFreeLimit: 40,
+  dailyFreeLimit: 1000,
   maxFileSizeMb: 10,
   allowImageGen: true,
   maintenanceMode: false,
+  requireEmailVerification: false,
   updatedBy: 'system',
 };
 
@@ -104,24 +112,63 @@ function toMillis(val: unknown): number {
   return Date.now();
 }
 
-export async function ensureUserProfile(user: User): Promise<UserProfileRecord | null> {
-  if (!user.emailVerified) return null;
+function mapUserProfile(raw: Record<string, unknown>, fallbackUid: string): UserProfileRecord {
+  return {
+    uid: String(raw.uid || fallbackUid),
+    fullName: String(raw.fullName || raw.displayName || 'Madhu User'),
+    email: String(raw.email || ''),
+    mobileNumber: typeof raw.mobileNumber === 'string' ? raw.mobileNumber : '',
+    photoURL: typeof raw.photoURL === 'string' ? raw.photoURL : undefined,
+    provider: String(raw.provider || 'password'),
+    role: raw.role === 'admin' ? 'admin' : 'user',
+    accountStatus: raw.accountStatus === 'deactivated' ? 'deactivated' : 'active',
+    emailVerified: Boolean(raw.emailVerified),
+    preferredLanguage: String(raw.preferredLanguage || 'Auto'),
+    theme: raw.theme === 'light' ? 'light' : 'dark',
+    createdAtMs: toMillis(raw.createdAt),
+    lastLoginMs: toMillis(raw.lastLogin),
+  };
+}
+
+export async function ensureUserProfile(
+  user: User,
+  overrides?: { fullName?: string; mobileNumber?: string }
+): Promise<UserProfileRecord | null> {
   const userRef = doc(db, 'users', user.uid);
   const path = `users/${user.uid}`;
+  const provider = getAuthProviderLabel(user);
+
   try {
     const snap = await getDoc(userRef);
     const today = new Date().toISOString().slice(0, 10);
+
     if (!snap.exists()) {
+      const fullName = (
+        overrides?.fullName ||
+        user.displayName ||
+        user.email?.split('@')[0] ||
+        'Madhu User'
+      )
+        .trim()
+        .slice(0, 120);
+
       const profilePayload: Record<string, unknown> = {
         uid: user.uid,
-        displayName: (user.displayName || user.email?.split('@')[0] || 'Madhu User').slice(0, 120),
+        fullName,
+        email: (user.email || 'user@example.com').slice(0, 200),
+        mobileNumber: (overrides?.mobileNumber || '').trim().slice(0, 30),
+        provider,
+        role: 'user',
+        accountStatus: 'active',
+        emailVerified: Boolean(user.emailVerified),
         preferredLanguage: 'Auto',
         theme: 'dark',
         createdAt: serverTimestamp(),
+        lastLogin: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
       if (user.photoURL) {
-        profilePayload.photoURL = user.photoURL.slice(0, 500);
+        profilePayload.photoURL = user.photoURL.slice(0, 8000);
       }
       await setDoc(userRef, profilePayload);
 
@@ -138,43 +185,78 @@ export async function ensureUserProfile(user: User): Promise<UserProfileRecord |
 
       return {
         uid: user.uid,
-        displayName: String(profilePayload.displayName),
+        fullName,
+        email: String(profilePayload.email),
+        mobileNumber: String(profilePayload.mobileNumber),
         photoURL: user.photoURL || undefined,
+        provider,
+        role: 'user',
+        accountStatus: 'active',
+        emailVerified: Boolean(user.emailVerified),
         preferredLanguage: 'Auto',
         theme: 'dark',
+        createdAtMs: Date.now(),
+        lastLoginMs: Date.now(),
       };
     }
-    return snap.data() as UserProfileRecord;
+
+    const existing = mapUserProfile(snap.data() as Record<string, unknown>, user.uid);
+    if (existing.accountStatus === 'active') {
+      const updatePayload: Record<string, unknown> = {
+        lastLogin: serverTimestamp(),
+        emailVerified: Boolean(user.emailVerified),
+        updatedAt: serverTimestamp(),
+      };
+      if (user.emailVerified && user.email && user.email !== existing.email) {
+        updatePayload.email = user.email.slice(0, 200);
+      }
+      if (overrides?.fullName && overrides.fullName.trim() !== existing.fullName) {
+        updatePayload.fullName = overrides.fullName.trim().slice(0, 120);
+      }
+      if (overrides?.mobileNumber !== undefined && overrides.mobileNumber.trim() !== (existing.mobileNumber || '')) {
+        updatePayload.mobileNumber = overrides.mobileNumber.trim().slice(0, 30);
+      }
+      await updateDoc(userRef, updatePayload);
+      return {
+        ...existing,
+        fullName: (updatePayload.fullName as string) || existing.fullName,
+        mobileNumber: (updatePayload.mobileNumber as string) ?? existing.mobileNumber,
+        email: (updatePayload.email as string) || existing.email,
+        emailVerified: Boolean(user.emailVerified),
+        lastLoginMs: Date.now(),
+      };
+    }
+
+    return existing;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
-export async function updateUserPreferences(
+export async function updateUserProfileDetails(
   uid: string,
-  updates: { displayName?: string; preferredLanguage?: string; theme?: 'dark' | 'light' }
+  updates: {
+    fullName?: string;
+    mobileNumber?: string;
+    photoURL?: string;
+    preferredLanguage?: string;
+    theme?: 'dark' | 'light';
+  }
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
     const ref = doc(db, 'users', uid);
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (updates.displayName) payload.displayName = updates.displayName.trim().slice(0, 120);
-    if (updates.preferredLanguage) payload.preferredLanguage = updates.preferredLanguage.slice(0, 40);
-    if (updates.theme) payload.theme = updates.theme;
+    if (updates.fullName !== undefined) payload.fullName = updates.fullName.trim().slice(0, 120);
+    if (updates.mobileNumber !== undefined) payload.mobileNumber = updates.mobileNumber.trim().slice(0, 30);
+    if (updates.photoURL !== undefined) payload.photoURL = updates.photoURL.slice(0, 8000);
+    if (updates.preferredLanguage !== undefined) {
+      payload.preferredLanguage = updates.preferredLanguage.slice(0, 40);
+    }
+    if (updates.theme !== undefined) payload.theme = updates.theme;
     await updateDoc(ref, payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
-  }
-}
-
-export async function getUserPrivateStats(uid: string): Promise<UserPrivateStats | null> {
-  const path = `users/${uid}/private/info`;
-  try {
-    const snap = await getDoc(doc(db, 'users', uid, 'private', 'info'));
-    if (!snap.exists()) return null;
-    return snap.data() as UserPrivateStats;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, path);
   }
 }
 
@@ -214,10 +296,11 @@ export async function incrementUserUsageStats(
   }
 }
 
+// Private User Chats: users/{uid}/chats/{chatId}
 export async function listUserChats(uid: string): Promise<ChatSessionRecord[]> {
-  const path = 'chats';
+  const path = `users/${uid}/chats`;
   try {
-    const q = query(collection(db, path), where('userId', '==', uid), limit(40));
+    const q = query(collection(db, 'users', uid, 'chats'), where('userId', '==', uid), limit(50));
     const snap = await getDocs(q);
     const items: ChatSessionRecord[] = snap.docs.map((d) => {
       const raw = d.data();
@@ -244,9 +327,9 @@ export async function createChatSession(params: {
   title: string;
   category: string;
 }): Promise<void> {
-  const path = `chats/${params.id}`;
+  const path = `users/${params.userId}/chats/${params.id}`;
   try {
-    await setDoc(doc(db, 'chats', params.id), {
+    await setDoc(doc(db, 'users', params.userId, 'chats', params.id), {
       id: params.id,
       userId: params.userId,
       title: params.title.slice(0, 160),
@@ -262,35 +345,40 @@ export async function createChatSession(params: {
 }
 
 export async function updateChatSession(
+  uid: string,
   chatId: string,
   updates: { title?: string; category?: string; isSaved?: boolean; messageCount?: number }
 ): Promise<void> {
-  const path = `chats/${chatId}`;
+  const path = `users/${uid}/chats/${chatId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (updates.title !== undefined) payload.title = updates.title.slice(0, 160);
+    if (updates.title !== undefined) payload.title = updates.title.trim().slice(0, 160);
     if (updates.category !== undefined) payload.category = updates.category.slice(0, 40);
     if (updates.isSaved !== undefined) payload.isSaved = updates.isSaved;
     if (updates.messageCount !== undefined) payload.messageCount = updates.messageCount;
-    await updateDoc(doc(db, 'chats', chatId), payload);
+    await updateDoc(doc(db, 'users', uid, 'chats', chatId), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
-export async function deleteChatSession(chatId: string): Promise<void> {
-  const path = `chats/${chatId}`;
+export async function deleteChatSession(uid: string, chatId: string): Promise<void> {
+  const path = `users/${uid}/chats/${chatId}`;
   try {
-    await deleteDoc(doc(db, 'chats', chatId));
+    await deleteDoc(doc(db, 'users', uid, 'chats', chatId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
 export async function loadChatMessages(chatId: string, uid: string): Promise<ChatMessageRecord[]> {
-  const path = `chats/${chatId}/messages`;
+  const path = `users/${uid}/chats/${chatId}/messages`;
   try {
-    const q = query(collection(db, 'chats', chatId, 'messages'), where('userId', '==', uid), limit(100));
+    const q = query(
+      collection(db, 'users', uid, 'chats', chatId, 'messages'),
+      where('userId', '==', uid),
+      limit(100)
+    );
     const snap = await getDocs(q);
     const msgs: ChatMessageRecord[] = snap.docs.map((d) => {
       const raw = d.data();
@@ -316,7 +404,7 @@ export async function loadChatMessages(chatId: string, uid: string): Promise<Cha
 }
 
 export async function saveChatMessage(msg: Omit<ChatMessageRecord, 'createdAtMs'>): Promise<void> {
-  const path = `chats/${msg.chatId}/messages/${msg.id}`;
+  const path = `users/${msg.userId}/chats/${msg.chatId}/messages/${msg.id}`;
   try {
     const payload: Record<string, unknown> = {
       id: msg.id,
@@ -334,7 +422,7 @@ export async function saveChatMessage(msg: Omit<ChatMessageRecord, 'createdAtMs'
     if (msg.artifactData && msg.artifactData.length <= 120000) {
       payload.artifactData = msg.artifactData;
     }
-    await setDoc(doc(db, 'chats', msg.chatId, 'messages', msg.id), payload);
+    await setDoc(doc(db, 'users', msg.userId, 'chats', msg.chatId, 'messages', msg.id), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -346,13 +434,13 @@ export async function updateMessageFeedback(
   userId: string,
   rating: 'up' | 'down'
 ): Promise<void> {
-  const msgPath = `chats/${chatId}/messages/${messageId}`;
+  const msgPath = `users/${userId}/chats/${chatId}/messages/${messageId}`;
   try {
-    await updateDoc(doc(db, 'chats', chatId, 'messages', messageId), {
+    await updateDoc(doc(db, 'users', userId, 'chats', chatId, 'messages', messageId), {
       feedback: rating,
     });
     const fbId = `${userId}_${messageId}`.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
-    await setDoc(doc(db, 'feedback', fbId), {
+    await setDoc(doc(db, 'users', userId, 'feedback', fbId), {
       id: fbId,
       userId,
       chatId,
@@ -365,10 +453,11 @@ export async function updateMessageFeedback(
   }
 }
 
+// Private User Documents: users/{uid}/documents/{documentId}
 export async function listSavedFiles(uid: string): Promise<SavedFileRecord[]> {
-  const path = 'savedFiles';
+  const path = `users/${uid}/documents`;
   try {
-    const q = query(collection(db, path), where('userId', '==', uid), limit(40));
+    const q = query(collection(db, 'users', uid, 'documents'), where('userId', '==', uid), limit(50));
     const snap = await getDocs(q);
     const list: SavedFileRecord[] = snap.docs.map((d) => {
       const raw = d.data();
@@ -391,7 +480,7 @@ export async function listSavedFiles(uid: string): Promise<SavedFileRecord[]> {
 }
 
 export async function saveFileRecord(file: Omit<SavedFileRecord, 'createdAtMs'>): Promise<void> {
-  const path = `savedFiles/${file.id}`;
+  const path = `users/${file.userId}/documents/${file.id}`;
   try {
     const payload: Record<string, unknown> = {
       id: file.id,
@@ -406,23 +495,22 @@ export async function saveFileRecord(file: Omit<SavedFileRecord, 'createdAtMs'>)
     if (file.payloadJson && file.payloadJson.length <= 150000) {
       payload.payloadJson = file.payloadJson;
     }
-    await setDoc(doc(db, 'savedFiles', file.id), payload);
+    await setDoc(doc(db, 'users', file.userId, 'documents', file.id), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
 }
 
-export async function deleteSavedFile(fileId: string): Promise<void> {
-  const path = `savedFiles/${fileId}`;
+export async function deleteSavedFile(uid: string, fileId: string): Promise<void> {
+  const path = `users/${uid}/documents/${fileId}`;
   try {
-    await deleteDoc(doc(db, 'savedFiles', fileId));
+    await deleteDoc(doc(db, 'users', uid, 'documents', fileId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 
 export async function fetchAppConfig(): Promise<AppConfigRecord> {
-  const path = 'appConfig/limits';
   try {
     const snap = await getDoc(doc(db, 'appConfig', 'limits'));
     if (!snap.exists()) return DEFAULT_APP_CONFIG;
@@ -432,35 +520,10 @@ export async function fetchAppConfig(): Promise<AppConfigRecord> {
       maxFileSizeMb: Number(raw.maxFileSizeMb || DEFAULT_APP_CONFIG.maxFileSizeMb),
       allowImageGen: raw.allowImageGen !== false,
       maintenanceMode: Boolean(raw.maintenanceMode),
+      requireEmailVerification: Boolean(raw.requireEmailVerification),
       updatedBy: String(raw.updatedBy || 'admin'),
     };
   } catch {
     return DEFAULT_APP_CONFIG;
-  }
-}
-
-export async function saveAppConfig(config: AppConfigRecord): Promise<void> {
-  const path = 'appConfig/limits';
-  try {
-    await setDoc(doc(db, 'appConfig', 'limits'), {
-      dailyFreeLimit: Number(config.dailyFreeLimit),
-      maxFileSizeMb: Number(config.maxFileSizeMb),
-      allowImageGen: Boolean(config.allowImageGen),
-      maintenanceMode: Boolean(config.maintenanceMode),
-      updatedBy: config.updatedBy.slice(0, 128),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
-  }
-}
-
-export async function fetchAdminUsersList(): Promise<UserProfileRecord[]> {
-  const path = 'users';
-  try {
-    const snap = await getDocs(query(collection(db, 'users'), limit(50)));
-    return snap.docs.map((d) => d.data() as UserProfileRecord);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
   }
 }

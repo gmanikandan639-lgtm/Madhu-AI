@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, Trash2, FileText, FolderOpen } from 'lucide-react';
+import { Download, Trash2, FileText } from 'lucide-react';
 import type { SavedFileRecord } from '../services/firestoreService';
 import {
   downloadDocx,
@@ -11,17 +11,10 @@ import {
 
 interface SavedFilesViewProps {
   files: SavedFileRecord[];
-  isSignedIn: boolean;
-  onOpenAuth: () => void;
   onDeleteFile: (id: string) => void;
 }
 
-export const SavedFilesView: React.FC<SavedFilesViewProps> = ({
-  files,
-  isSignedIn,
-  onOpenAuth,
-  onDeleteFile,
-}) => {
+export const SavedFilesView: React.FC<SavedFilesViewProps> = ({ files, onDeleteFile }) => {
   const handleDownload = async (file: SavedFileRecord) => {
     if (!file.payloadJson) {
       downloadTxt(file.summary || file.name, `${file.name}.txt`);
@@ -43,35 +36,18 @@ export const SavedFilesView: React.FC<SavedFilesViewProps> = ({
       <div className="max-w-5xl mx-auto space-y-6">
         <div className="border-b border-slate-200 dark:border-slate-800 pb-4">
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
-            Saved Files & Document History
+            Saved Documents &amp; File History
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Private to your account. Re-download generated Word, Excel, PowerPoint, and PDF records anytime.
+            Strictly private to your account. Re-download generated Word, Excel, PowerPoint, and PDF records anytime.
           </p>
         </div>
 
-        {!isSignedIn ? (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 text-center space-y-3">
-            <FolderOpen className="w-9 h-9 mx-auto text-indigo-500" />
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Sign in to access your Saved Files
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Your documents and chat history are stored privately in Firestore under your account.
-            </p>
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
-            >
-              Sign In
-            </button>
-          </div>
-        ) : files.length === 0 ? (
+        {files.length === 0 ? (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 text-center space-y-2">
             <FileText className="w-9 h-9 mx-auto text-slate-400" />
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              No saved files yet
+              No saved documents yet
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Ask Madhu to create a Word document, Excel workbook, or PowerPoint presentation and click &ldquo;Save to Files&rdquo;.
