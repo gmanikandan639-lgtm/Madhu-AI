@@ -1,0 +1,6 @@
+{
+  "name": "Madhu – Super Intelligent Assistant",
+  "description": "One Assistant. Every Solution. Multi-purpose AI workspace for writing, translation, Excel, reports, PDF editing, documents, coding, and file analysis.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,251 @@
+import React, { useState } from 'react';
+import {
+  Plus,
+  MessageSquare,
+  FolderOpen,
+  PenTool,
+  Table2,
+  FileText,
+  FileEdit,
+  Image as ImageIcon,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  Bookmark,
+  Search,
+  X,
+} from 'lucide-react';
+import type { ChatSessionRecord } from '../services/firestoreService';
+
+export type WorkspaceSection =
+  | 'chat'
+  | 'writing'
+  | 'excel'
+  | 'reports'
+  | 'pdf_tools'
+  | 'image_creator'
+  | 'saved_files'
+  | 'settings'
+  | 'admin';
+
+interface SidebarProps {
+  activeSection: WorkspaceSection;
+  onSelectSection: (section: WorkspaceSection) => void;
+  onNewChat: () => void;
+  chats: ChatSessionRecord[];
+  activeChatId: string | null;
+  onSelectChat: (chatId: string) => void;
+  onDeleteChat: (chatId: string) => void;
+  isAdmin: boolean;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+}
+
+const EMBLEM_SRC = '/src/assets/images/madhu_assistant_emblem_1797312776288.jpg';
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  activeSection,
+  onSelectSection,
+  onNewChat,
+  chats,
+  activeChatId,
+  onSelectChat,
+  onDeleteChat,
+  isAdmin,
+  mobileOpen,
+  onCloseMobile,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const filteredChats = chats.filter((c) =>
+    c.title.toLowerCase().includes(searchQuery.trim().toLowerCase())
+  );
+
+  const navItems: Array<{ id: WorkspaceSection; label: string; icon: React.ReactNode }> = [
+    { id: 'saved_files', label: 'Saved Files', icon: <FolderOpen className="w-4 h-4 shrink-0" /> },
+    { id: 'writing', label: 'Writing', icon: <PenTool className="w-4 h-4 shrink-0" /> },
+    { id: 'excel', label: 'Excel', icon: <Table2 className="w-4 h-4 shrink-0" /> },
+    { id: 'reports', label: 'Reports', icon: <FileText className="w-4 h-4 shrink-0" /> },
+    { id: 'pdf_tools', label: 'PDF Tools', icon: <FileEdit className="w-4 h-4 shrink-0" /> },
+    { id: 'image_creator', label: 'Image Creator', icon: <ImageIcon className="w-4 h-4 shrink-0" /> },
+    { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4 shrink-0" /> },
+  ];
+
+  if (isAdmin) {
+    navItems.push({
+      id: 'admin',
+      label: 'Admin Panel',
+      icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
+    });
+  }
+
+  const sidebarContent = (
+    <aside className="w-[264px] h-full flex flex-col bg-slate-100/90 dark:bg-[#0B1020] border-r border-slate-200 dark:border-slate-800/80 select-none">
+      {/* Brand Row */}
+      <div className="px-4 py-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800/80">
+        <button
+          type="button"
+          onClick={() => {
+            onSelectSection('chat');
+            onCloseMobile();
+          }}
+          className="flex items-center gap-2.5 text-left min-w-0"
+        >
+          {!imgFailed ? (
+            <img
+              src={EMBLEM_SRC}
+              alt="Madhu emblem"
+              referrerPolicy="no-referrer"
+              onError={() => setImgFailed(true)}
+              className="w-8 h-8 rounded-lg object-cover border border-slate-300 dark:border-slate-700 shrink-0"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-indigo-600 to-violet-700 flex items-center justify-center text-white font-bold text-sm shrink-0">
+              M
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="text-sm font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              MADHU
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              Super Intelligent Assistant
+            </div>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={onCloseMobile}
+          aria-label="Close sidebar"
+          className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Primary New Chat Action */}
+      <div className="p-3">
+        <button
+          type="button"
+          onClick={() => {
+            onNewChat();
+            onCloseMobile();
+          }}
+          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium transition-colors whitespace-nowrap"
+        >
+          <Plus className="w-4 h-4 shrink-0" />
+          New Chat
+        </button>
+      </div>
+
+      {/* Tools Navigation */}
+      <nav className="px-3 pb-3 space-y-0.5 border-b border-slate-200 dark:border-slate-800/80">
+        {navItems.map((item) => {
+          const isActive = activeSection === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                onSelectSection(item.id);
+                onCloseMobile();
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                isActive
+                  ? 'bg-indigo-600/12 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+              }`}
+            >
+              {item.icon}
+              <span className="truncate">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Recent Chats Section */}
+      <div className="flex-1 flex flex-col min-h-0 px-3 pt-3">
+        <div className="flex items-center justify-between px-1 mb-2">
+          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+            Recent Chats
+          </span>
+          <span className="text-xs text-slate-400 tabular-nums">{chats.length}</span>
+        </div>
+
+        <div className="relative mb-2">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter chats..."
+            className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+          />
+        </div>
+
+        <div className="flex-1 overflow-y-auto space-y-1 pb-4">
+          {filteredChats.length === 0 ? (
+            <p className="px-2 py-4 text-xs text-slate-500 dark:text-slate-400">
+              {chats.length === 0
+                ? 'Your conversations will appear here once started.'
+                : 'No matching chats.'}
+            </p>
+          ) : (
+            filteredChats.map((chat) => {
+              const selected = activeSection === 'chat' && activeChatId === chat.id;
+              return (
+                <div
+                  key={chat.id}
+                  className={`group flex items-center gap-1.5 px-2.5 py-2 rounded-lg transition-colors ${
+                    selected
+                      ? 'bg-white dark:bg-slate-800/90 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/50'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectChat(chat.id);
+                      onCloseMobile();
+                    }}
+                    className="flex-1 flex items-center gap-2 text-left min-w-0"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                    <span className="text-xs font-medium truncate">{chat.title}</span>
+                  </button>
+                  {chat.isSaved && (
+                    <Bookmark className="w-3 h-3 shrink-0 text-indigo-500" aria-label="Saved" />
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteChat(chat.id);
+                    }}
+                    aria-label="Delete chat"
+                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-slate-400 hover:text-red-500 transition-opacity"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+
+  return (
+    <>
+      <div className="hidden lg:block h-full shrink-0">{sidebarContent}</div>
+      {mobileOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex">
+          <div className="fixed inset-0 bg-slate-950/60" onClick={onCloseMobile} />
+          <div className="relative z-10 h-full">{sidebarContent}</div>
+        </div>
+      )}
+    </>
+  );
+};
