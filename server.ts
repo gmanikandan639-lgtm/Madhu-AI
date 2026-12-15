@@ -166,6 +166,7 @@ app.post(
           dailyLimit: quota.dailyLimit,
           remainingDaily: quota.remainingDaily,
           isGuest: !req.authUser?.uid,
+          unlimited: quota.unlimited,
         },
       });
     } catch (err) {

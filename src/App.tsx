@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { SpeedInsights } from '@vercel/speed-insights/react';
 import { Menu, Moon, Sun, UserCheck, LogIn, AlertTriangle } from 'lucide-react';
 import { ADMIN_EMAIL, auth, testFirestoreConnection } from './services/firebase';
 import {
@@ -492,7 +493,9 @@ function MainApp() {
                 onClick={() => setActiveSection('settings')}
                 className="hidden sm:inline-flex items-center text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 tabular-nums whitespace-nowrap"
               >
-                {usage.dailyUsed} / {usage.dailyLimit} daily requests
+                {usage.unlimited
+                  ? `${usage.dailyUsed} requests today · Unlimited`
+                  : `${usage.dailyUsed} / ${usage.dailyLimit} guest requests`}
               </button>
             )}
 
@@ -610,6 +613,12 @@ function MainApp() {
             isAdmin={isAdmin}
           />
         )}
+
+        <footer className="shrink-0 px-4 sm:px-6 py-1.5 border-t border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-[#090E1D]/90 flex items-center justify-end">
+          <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+            Created by Manikandan Ganesan
+          </span>
+        </footer>
       </div>
 
       <AuthModal
@@ -627,6 +636,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <MainApp />
+      <SpeedInsights />
     </ErrorBoundary>
   );
 }

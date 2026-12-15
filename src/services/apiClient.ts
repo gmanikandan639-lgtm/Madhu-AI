@@ -6,6 +6,7 @@ export interface UsageInfo {
   dailyLimit: number;
   remainingDaily: number;
   isGuest: boolean;
+  unlimited?: boolean;
 }
 
 export interface ChatApiResponse {

@@ -18,9 +18,9 @@ export interface RateConfig {
 }
 
 const DEFAULT_RATE_CONFIG: RateConfig = {
-  guestHourlyLimit: 8,
-  userDailyLimit: 40,
-  burstPerMinute: 12,
+  guestHourlyLimit: 15,
+  userDailyLimit: 1000,
+  burstPerMinute: 30,
 };
 
 let activeConfig: RateConfig = { ...DEFAULT_RATE_CONFIG };
@@ -35,8 +35,8 @@ function todayKey(): string {
 export function updateServerRateConfig(partial: Partial<RateConfig>): void {
   activeConfig = {
     guestHourlyLimit: Math.max(1, Math.min(100, partial.guestHourlyLimit ?? activeConfig.guestHourlyLimit)),
-    userDailyLimit: Math.max(1, Math.min(1000, partial.userDailyLimit ?? activeConfig.userDailyLimit)),
-    burstPerMinute: Math.max(2, Math.min(60, partial.burstPerMinute ?? activeConfig.burstPerMinute)),
+    userDailyLimit: Math.max(1, Math.min(10000, partial.userDailyLimit ?? activeConfig.userDailyLimit)),
+    burstPerMinute: Math.max(2, Math.min(120, partial.burstPerMinute ?? activeConfig.burstPerMinute)),
   };
 }
 
@@ -75,6 +75,7 @@ export function checkAndConsumeQuota(params: {
   remainingDaily: number;
   dailyLimit: number;
   dailyUsed: number;
+  unlimited: boolean;
 } {
   const now = Date.now();
   const day = todayKey();
@@ -96,24 +97,25 @@ export function checkAndConsumeQuota(params: {
     ipEntry.dayKey = day;
   }
 
-  if (ipEntry.count >= activeConfig.burstPerMinute) {
-    return {
-      allowed: false,
-      reason: 'Too many requests in a short window. Please wait a few seconds before sending again.',
-      remainingDaily: 0,
-      dailyLimit: params.uid ? (params.customDailyLimit ?? activeConfig.userDailyLimit) : activeConfig.guestHourlyLimit,
-      dailyUsed: ipEntry.dailyCount,
-    };
-  }
-
   if (!params.uid) {
-    if (ipEntry.dailyCount >= activeConfig.guestHourlyLimit) {
+    if (ipEntry.count >= activeConfig.burstPerMinute) {
       return {
         allowed: false,
-        reason: `Free guest limit (${activeConfig.guestHourlyLimit} requests/day) reached. Sign in with Google or Email to unlock your personal daily quota.`,
+        reason: 'Too many requests in a short window. Please wait a few seconds before sending again.',
         remainingDaily: 0,
         dailyLimit: activeConfig.guestHourlyLimit,
         dailyUsed: ipEntry.dailyCount,
+        unlimited: false,
+      };
+    }
+    if (ipEntry.dailyCount >= activeConfig.guestHourlyLimit) {
+      return {
+        allowed: false,
+        reason: `Guest preview limit (${activeConfig.guestHourlyLimit} requests) reached. Please sign in to get unlimited access to all Madhu capabilities.`,
+        remainingDaily: 0,
+        dailyLimit: activeConfig.guestHourlyLimit,
+        dailyUsed: ipEntry.dailyCount,
+        unlimited: false,
       };
     }
     ipEntry.count += 1;
@@ -125,11 +127,11 @@ export function checkAndConsumeQuota(params: {
       remainingDaily: Math.max(0, activeConfig.guestHourlyLimit - ipEntry.dailyCount),
       dailyLimit: activeConfig.guestHourlyLimit,
       dailyUsed: ipEntry.dailyCount,
+      unlimited: false,
     };
   }
 
-  // Signed-in user quota
-  const userLimit = Math.max(1, Math.min(1000, params.customDailyLimit ?? activeConfig.userDailyLimit));
+  // Signed-in user: unlimited daily access across all features
   const userEntry = userBuckets.get(params.uid) ?? {
     count: 0,
     windowStart: now,
@@ -145,13 +147,14 @@ export function checkAndConsumeQuota(params: {
     userEntry.dayKey = day;
   }
 
-  if (userEntry.dailyCount >= userLimit) {
+  if (userEntry.count >= Math.max(30, activeConfig.burstPerMinute)) {
     return {
       allowed: false,
-      reason: `Daily free-tier limit (${userLimit} AI requests) reached. Your quota resets tomorrow at midnight UTC.`,
-      remainingDaily: 0,
-      dailyLimit: userLimit,
+      reason: 'Short burst limit reached. Please pause for a few seconds and try again.',
+      remainingDaily: -1,
+      dailyLimit: -1,
       dailyUsed: userEntry.dailyCount,
+      unlimited: true,
     };
   }
 
@@ -166,13 +169,14 @@ export function checkAndConsumeQuota(params: {
 
   return {
     allowed: true,
-    remainingDaily: Math.max(0, userLimit - userEntry.dailyCount),
-    dailyLimit: userLimit,
+    remainingDaily: -1,
+    dailyLimit: -1,
     dailyUsed: userEntry.dailyCount,
+    unlimited: true,
   };
 }
 
-export function getUsageSummary(ip: string, uid?: string, customDailyLimit?: number) {
+export function getUsageSummary(ip: string, uid?: string, _customDailyLimit?: number) {
   const day = todayKey();
   if (!uid) {
     const ipEntry = ipBuckets.get(ip);
@@ -182,16 +186,17 @@ export function getUsageSummary(ip: string, uid?: string, customDailyLimit?: num
       dailyLimit: activeConfig.guestHourlyLimit,
       remainingDaily: Math.max(0, activeConfig.guestHourlyLimit - used),
       isGuest: true,
+      unlimited: false,
     };
   }
-  const limit = Math.max(1, Math.min(1000, customDailyLimit ?? activeConfig.userDailyLimit));
   const userEntry = userBuckets.get(uid);
   const used = userEntry && userEntry.dayKey === day ? userEntry.dailyCount : 0;
   return {
     dailyUsed: used,
-    dailyLimit: limit,
-    remainingDaily: Math.max(0, limit - used),
+    dailyLimit: -1,
+    remainingDaily: -1,
     isGuest: false,
+    unlimited: true,
   };
 }
 

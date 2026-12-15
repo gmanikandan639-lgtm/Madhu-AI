@@ -367,20 +367,26 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-sm font-semibold text-slate-900 dark:text-white">
-              Daily AI Quota ({usage?.isGuest ? 'Guest Preview' : 'Free Tier Account'})
+              Access Tier ({usage?.unlimited ? 'Signed-in Unlimited Access' : 'Guest Preview'})
             </span>
             <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-              {used} / {limit} requests today
+              {usage?.unlimited
+                ? `${used} requests today · Unlimited`
+                : `${used} / ${limit} guest requests`}
             </span>
           </div>
-          <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-            <div
-              className="h-full bg-indigo-600 transition-all"
-              style={{ width: `${pct}%` }}
-            />
-          </div>
+          {!usage?.unlimited && (
+            <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-indigo-600 transition-all"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          )}
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Quotas protect free-tier service availability and reset daily at midnight UTC. Maximum upload size: {appConfig.maxFileSizeMb} MB.
+            {usage?.unlimited
+              ? `All signed-in users receive unlimited access across all Madhu tools. Maximum file upload size: ${appConfig.maxFileSizeMb} MB.`
+              : `Sign in to unlock unlimited access across all Madhu tools. Maximum upload size: ${appConfig.maxFileSizeMb} MB.`}
           </p>
         </div>
 
