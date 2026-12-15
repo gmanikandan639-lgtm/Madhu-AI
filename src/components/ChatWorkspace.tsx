@@ -315,6 +315,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const handleTranslateMessage = async (msgId: string, content: string, targetLanguage: string) => {
     if (!targetLanguage) return;
     setTranslatingId(msgId);
+    setVoiceError(null);
     try {
       const res = await translateResponseApi({
         text: content,
@@ -325,8 +326,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         ...prev,
         [msgId]: { lang: targetLanguage, text: res.translated },
       }));
-    } catch {
-      // fallback handled silently
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Unable to translate this response right now.');
     } finally {
       setTranslatingId(null);
     }

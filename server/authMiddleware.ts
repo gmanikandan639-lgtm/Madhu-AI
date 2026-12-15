@@ -47,13 +47,21 @@ export async function verifyFirebaseBearer(
   }
 
   if (!authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Invalid authorization header format.' });
+    res.status(401).json({
+      success: false,
+      message: 'Authentication failed',
+      error: 'Invalid authorization header format.',
+    });
     return;
   }
 
   const token = authHeader.slice(7).trim();
   if (!token || !FIREBASE_PROJECT_ID) {
-    res.status(401).json({ error: 'Authentication token missing or project not configured.' });
+    res.status(401).json({
+      success: false,
+      message: 'Authentication failed',
+      error: 'Authentication token missing or project not configured.',
+    });
     return;
   }
 
@@ -65,7 +73,11 @@ export async function verifyFirebaseBearer(
 
     const uid = typeof payload.sub === 'string' ? payload.sub : '';
     if (!uid) {
-      res.status(401).json({ error: 'Invalid Firebase ID token subject.' });
+      res.status(401).json({
+        success: false,
+        message: 'Authentication failed',
+        error: 'Invalid Firebase ID token subject.',
+      });
       return;
     }
 
@@ -76,13 +88,21 @@ export async function verifyFirebaseBearer(
     req.authUser = { uid, email, emailVerified, isAdmin };
     next();
   } catch {
-    res.status(401).json({ error: 'Expired or invalid authentication token. Please sign in again.' });
+    res.status(401).json({
+      success: false,
+      message: 'Authentication expired',
+      error: 'Expired or invalid authentication token. Please sign in again.',
+    });
   }
 }
 
 export function requireAdmin(req: RequestWithAuth, res: Response, next: NextFunction): void {
   if (!req.authUser?.isAdmin) {
-    res.status(403).json({ error: 'Administrator privileges required.' });
+    res.status(403).json({
+      success: false,
+      message: 'Access denied',
+      error: 'Administrator privileges required.',
+    });
     return;
   }
   next();

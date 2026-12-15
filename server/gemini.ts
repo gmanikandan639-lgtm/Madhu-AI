@@ -1,10 +1,17 @@
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import {
+  GoogleGenAI,
+  Type,
+  ThinkingLevel,
+  type GenerateContentParameters,
+  type GenerateContentResponse,
+} from '@google/genai';
 import type { MadhuTaskType, TaskClassification } from './classifier.ts';
 import type { ParsedAttachment } from './fileParser.ts';
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: {
+    timeout: 18000,
     headers: {
       'User-Agent': 'aistudio-build',
     },
@@ -124,6 +131,91 @@ function buildContentsParts(
   return { parts };
 }
 
+function isTransientGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('503') ||
+    msg.includes('504') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.toLowerCase().includes('high demand') ||
+    msg.includes('ECONNRESET') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('UND_ERR_HEADERS_TIMEOUT') ||
+    msg.includes('HeadersTimeoutError') ||
+    msg.includes('AbortError') ||
+    msg.toLowerCase().includes('timed out') ||
+    msg.toLowerCase().includes('timeout') ||
+    msg.includes('fetch failed')
+  );
+}
+
+function isQuotaOrRateError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429');
+}
+
+async function withGeminiRetry<T>(operation: () => Promise<T>, maxRetries = 1): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await operation();
+    } catch (err) {
+      lastError = err;
+      if (!isTransientGeminiError(err) || attempt === maxRetries) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+  }
+  throw lastError;
+}
+
+async function generateTextResilient(
+  request: Omit<GenerateContentParameters, 'model'>,
+  primaryModel = 'gemini-4-hydrogen'
+): Promise<GenerateContentResponse> {
+  const startedAt = Date.now();
+  try {
+    return await ai.models.generateContent({
+      ...request,
+      model: primaryModel,
+    });
+  } catch (primaryErr) {
+    const isTransient = isTransientGeminiError(primaryErr);
+    const isQuota = isQuotaOrRateError(primaryErr);
+    if (!isTransient && !isQuota) {
+      throw primaryErr;
+    }
+
+    const elapsed = Date.now() - startedAt;
+    if (isTransient && !isQuota && elapsed < 5000) {
+      await new Promise((r) => setTimeout(r, 500));
+      try {
+        return await ai.models.generateContent({
+          ...request,
+          model: primaryModel,
+        });
+      } catch (retryErr) {
+        if (!isTransientGeminiError(retryErr) && !isQuotaOrRateError(retryErr)) {
+          throw retryErr;
+        }
+      }
+    }
+
+    const fallbackConfig = request.config ? { ...request.config } : undefined;
+    if (fallbackConfig && 'thinkingConfig' in fallbackConfig) {
+      delete fallbackConfig.thinkingConfig;
+    }
+    return await withGeminiRetry(() =>
+      ai.models.generateContent({
+        ...request,
+        model: 'gemini-3.5-flash-lite',
+        config: fallbackConfig,
+      })
+    );
+  }
+}
+
 export async function generateMadhuResponse(params: {
   prompt: string;
   history: ChatTurn[];
@@ -139,10 +231,35 @@ export async function generateMadhuResponse(params: {
   const { prompt, history, attachments, classification, preferredLanguage, actionType } = params;
   const contents = buildContentsParts(prompt, history, attachments, preferredLanguage);
 
+  const parseGeminiJsonSafely = <T extends Record<string, unknown>>(raw: string | undefined): T | null => {
+    if (!raw || typeof raw !== 'string') return null;
+    let cleaned = raw.trim();
+    const fenceMatch = cleaned.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
+    if (fenceMatch) {
+      cleaned = fenceMatch[1].trim();
+    }
+    try {
+      const obj = JSON.parse(cleaned);
+      return obj && typeof obj === 'object' ? (obj as T) : null;
+    } catch {
+      const firstBrace = cleaned.indexOf('{');
+      const lastBrace = cleaned.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        try {
+          const slice = cleaned.slice(firstBrace, lastBrace + 1);
+          const obj = JSON.parse(slice);
+          return obj && typeof obj === 'object' ? (obj as T) : null;
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    }
+  };
+
   // Structured Document Generation Mode (DOCX / XLSX / PPTX)
   if (classification.needsStructuredArtifact === 'docx') {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateTextResilient({
       contents,
       config: {
         systemInstruction: `${MADHU_CORE_PERSONA}
@@ -175,27 +292,51 @@ The user is requesting a downloadable Word (.docx) document. Generate a thorough
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    const safeFilename = (parsed.filename || 'Madhu_Document').replace(/[^a-zA-Z0-9_\-]/g, '_').replace(/\.docx$/i, '') + '.docx';
+    const rawText = (response.text ?? '').trim();
+    const parsed = parseGeminiJsonSafely<{
+      suggestedTitle?: string;
+      replyMarkdown?: string;
+      filename?: string;
+      title?: string;
+      subtitle?: string;
+      sections?: GeneratedDocxSpec['sections'];
+    }>(rawText);
+
+    if (!parsed || !Array.isArray(parsed.sections) || parsed.sections.length === 0) {
+      return {
+        taskType: 'docx_creator',
+        taskLabel: classification.taskLabel,
+        suggestedTitle: prompt.slice(0, 60) || 'Document Draft',
+        replyMarkdown:
+          rawText ||
+          'I drafted your document content, though structured DOCX packaging was unavailable for this output. You can export this text as PDF or TXT below.',
+      };
+    }
+
+    const safeFilename =
+      String(parsed.filename || 'Madhu_Document')
+        .replace(/[^a-zA-Z0-9_\-]/g, '_')
+        .replace(/\.docx$/i, '') + '.docx';
 
     return {
       taskType: 'docx_creator',
       taskLabel: classification.taskLabel,
-      suggestedTitle: (parsed.suggestedTitle || parsed.title || 'Word Document').slice(0, 120),
-      replyMarkdown: parsed.replyMarkdown || `I have prepared **${parsed.title}** as a formatted Word document ready for download.`,
+      suggestedTitle: String(parsed.suggestedTitle || parsed.title || 'Word Document').slice(0, 120),
+      replyMarkdown:
+        parsed.replyMarkdown ||
+        `I have prepared **${parsed.title || 'your document'}** as a formatted Word document ready for download.`,
       artifact: {
         type: 'docx',
         filename: safeFilename,
-        title: parsed.title || 'Document',
-        subtitle: parsed.subtitle || '',
-        sections: Array.isArray(parsed.sections) ? parsed.sections : [],
+        title: String(parsed.title || 'Document'),
+        subtitle: String(parsed.subtitle || ''),
+        sections: parsed.sections,
       },
     };
   }
 
   if (classification.needsStructuredArtifact === 'xlsx') {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateTextResilient({
       contents,
       config: {
         systemInstruction: `${MADHU_CORE_PERSONA}
@@ -233,25 +374,45 @@ The user is requesting a downloadable Excel (.xlsx) workbook. Create realistic, 
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    const safeFilename = (parsed.filename || 'Madhu_Workbook').replace(/[^a-zA-Z0-9_\-]/g, '_').replace(/\.xlsx$/i, '') + '.xlsx';
+    const rawText = (response.text ?? '').trim();
+    const parsed = parseGeminiJsonSafely<{
+      suggestedTitle?: string;
+      replyMarkdown?: string;
+      filename?: string;
+      sheets?: GeneratedXlsxSpec['sheets'];
+    }>(rawText);
+
+    if (!parsed || !Array.isArray(parsed.sheets) || parsed.sheets.length === 0) {
+      return {
+        taskType: 'excel',
+        taskLabel: 'Excel Expert',
+        suggestedTitle: prompt.slice(0, 60) || 'Excel Solution',
+        replyMarkdown:
+          rawText ||
+          'Here is the Excel guidance for your request. Please try asking again if you need a downloadable .xlsx file.',
+      };
+    }
+
+    const safeFilename =
+      String(parsed.filename || 'Madhu_Workbook')
+        .replace(/[^a-zA-Z0-9_\-]/g, '_')
+        .replace(/\.xlsx$/i, '') + '.xlsx';
 
     return {
       taskType: 'excel',
       taskLabel: 'Excel Workbook Creator',
-      suggestedTitle: (parsed.suggestedTitle || 'Excel Workbook').slice(0, 120),
+      suggestedTitle: String(parsed.suggestedTitle || 'Excel Workbook').slice(0, 120),
       replyMarkdown: parsed.replyMarkdown || 'I have created your downloadable Excel workbook.',
       artifact: {
         type: 'xlsx',
         filename: safeFilename,
-        sheets: Array.isArray(parsed.sheets) ? parsed.sheets : [],
+        sheets: parsed.sheets,
       },
     };
   }
 
   if (classification.needsStructuredArtifact === 'pptx') {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateTextResilient({
       contents,
       config: {
         systemInstruction: `${MADHU_CORE_PERSONA}
@@ -290,22 +451,50 @@ The user is requesting a downloadable PowerPoint (.pptx) presentation. Create 6â
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    const safeFilename = (parsed.filename || 'Madhu_Presentation').replace(/[^a-zA-Z0-9_\-]/g, '_').replace(/\.pptx$/i, '') + '.pptx';
-    const validTheme = ['navy', 'violet', 'slate', 'light'].includes(parsed.theme) ? parsed.theme : 'navy';
+    const rawText = (response.text ?? '').trim();
+    const parsed = parseGeminiJsonSafely<{
+      suggestedTitle?: string;
+      replyMarkdown?: string;
+      filename?: string;
+      title?: string;
+      subtitle?: string;
+      theme?: string;
+      slides?: GeneratedPptxSpec['slides'];
+    }>(rawText);
+
+    if (!parsed || !Array.isArray(parsed.slides) || parsed.slides.length === 0) {
+      return {
+        taskType: 'pptx_creator',
+        taskLabel: classification.taskLabel,
+        suggestedTitle: prompt.slice(0, 60) || 'Presentation Outline',
+        replyMarkdown:
+          rawText ||
+          'I prepared your presentation outline as text. Let me know if you want to regenerate it as a downloadable .pptx deck.',
+      };
+    }
+
+    const safeFilename =
+      String(parsed.filename || 'Madhu_Presentation')
+        .replace(/[^a-zA-Z0-9_\-]/g, '_')
+        .replace(/\.pptx$/i, '') + '.pptx';
+    const validTheme = (['navy', 'violet', 'slate', 'light'].includes(String(parsed.theme))
+      ? parsed.theme
+      : 'navy') as GeneratedPptxSpec['theme'];
 
     return {
       taskType: 'pptx_creator',
       taskLabel: classification.taskLabel,
-      suggestedTitle: (parsed.suggestedTitle || parsed.title || 'Presentation').slice(0, 120),
-      replyMarkdown: parsed.replyMarkdown || `I have built your presentation **${parsed.title}** with ${parsed.slides?.length ?? 0} slides.`,
+      suggestedTitle: String(parsed.suggestedTitle || parsed.title || 'Presentation').slice(0, 120),
+      replyMarkdown:
+        parsed.replyMarkdown ||
+        `I have built your presentation **${parsed.title || 'Deck'}** with ${parsed.slides.length} slides.`,
       artifact: {
         type: 'pptx',
         filename: safeFilename,
-        title: parsed.title || 'Presentation',
-        subtitle: parsed.subtitle || 'Generated by Madhu Assistant',
+        title: String(parsed.title || 'Presentation'),
+        subtitle: String(parsed.subtitle || 'Generated by Madhu Assistant'),
         theme: validTheme,
-        slides: Array.isArray(parsed.slides) ? parsed.slides : [],
+        slides: parsed.slides,
       },
     };
   }
@@ -323,8 +512,7 @@ The user is requesting a downloadable PowerPoint (.pptx) presentation. Create 6â
 - For Coding: clean, runnable code blocks with clear explanation.
 - For PDF editing requests (merge/split/rotate/delete/reorder/annotate): explain how to use Madhu's built-in **PDF Studio** tab in the sidebar to edit and download the real modified PDF.`;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const response = await generateTextResilient({
     contents,
     config: {
       systemInstruction: `${MADHU_CORE_PERSONA}
@@ -369,8 +557,7 @@ export async function translateTextWithMadhu(params: {
     throw new Error('GEMINI_API_KEY is not configured on the server.');
   }
   const tone = params.tone || 'professional';
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const response = await generateTextResilient({
     contents: `Translate the following text into ${params.targetLanguage} using a ${tone} tone. Preserve all Markdown formatting, code blocks, and meaning accurately.\n\n---\n${params.text}`,
     config: {
       systemInstruction:
@@ -396,17 +583,19 @@ export async function generateImageWithMadhu(params: {
   const ratio = allowedRatios.has(params.aspectRatio || '') ? params.aspectRatio! : '1:1';
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite-image',
-      contents: {
-        parts: [{ text: params.prompt }],
-      },
-      config: {
-        imageConfig: {
-          aspectRatio: ratio,
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite-image',
+        contents: {
+          parts: [{ text: params.prompt }],
         },
-      },
-    });
+        config: {
+          imageConfig: {
+            aspectRatio: ratio,
+          },
+        },
+      })
+    );
 
     for (const part of response.candidates?.[0]?.content?.parts ?? []) {
       if (part.thought) continue;
