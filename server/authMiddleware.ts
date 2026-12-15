@@ -1,26 +1,10 @@
-import { createRemoteJWKSet, jwtVerify } from 'jose';
-import fs from 'fs';
-import path from 'path';
 import type { Request, Response, NextFunction } from 'express';
 import { adminStore } from './adminStore.ts';
-
-function loadFirebaseProjectId(): string {
-  try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(configPath)) {
-      const raw = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as { projectId?: string };
-      if (raw.projectId) return raw.projectId;
-    }
-  } catch {
-    // ignore
-  }
-  return process.env.FIREBASE_PROJECT_ID || '';
-}
-
-const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
-const JWKS = createRemoteJWKSet(
-  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
-);
+import {
+  checkFirestoreUserAccess,
+  getEffectiveFirebaseProjectId,
+  verifyIdTokenSecure,
+} from './firebaseAdmin.ts';
 
 export interface AuthenticatedUser {
   uid: string;
@@ -36,7 +20,8 @@ export interface RequestWithAuth extends Request {
 
 /**
  * Mandatory Firebase ID token verification for protected API routes.
- * Rejects unauthenticated / guest / anonymous / deactivated callers.
+ * Validates against FIREBASE_PROJECT_ID (madhu-ai-23221) and checks
+ * deactivation / admin status in both server store and Firestore Admin SDK.
  */
 export async function verifyFirebaseBearer(
   req: RequestWithAuth,
@@ -54,7 +39,8 @@ export async function verifyFirebaseBearer(
   }
 
   const token = authHeader.slice(7).trim();
-  if (!token || !FIREBASE_PROJECT_ID) {
+  const projectId = getEffectiveFirebaseProjectId();
+  if (!token || !projectId) {
     res.status(401).json({
       success: false,
       message: 'Authentication failed',
@@ -64,24 +50,9 @@ export async function verifyFirebaseBearer(
   }
 
   try {
-    const { payload } = await jwtVerify(token, JWKS, {
-      issuer: `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`,
-      audience: FIREBASE_PROJECT_ID,
-    });
+    const decoded = await verifyIdTokenSecure(token);
 
-    const uid = typeof payload.sub === 'string' ? payload.sub : '';
-    if (!uid) {
-      res.status(401).json({
-        success: false,
-        message: 'Authentication failed',
-        error: 'Invalid Firebase ID token subject.',
-      });
-      return;
-    }
-
-    const firebaseMeta = (payload.firebase as { sign_in_provider?: string } | undefined) || {};
-    const provider = typeof firebaseMeta.sign_in_provider === 'string' ? firebaseMeta.sign_in_provider : 'password';
-    if (provider === 'anonymous') {
+    if (decoded.provider === 'anonymous') {
       res.status(401).json({
         success: false,
         message: 'Authentication required',
@@ -90,7 +61,9 @@ export async function verifyFirebaseBearer(
       return;
     }
 
-    if (adminStore.isUserDeactivated(uid)) {
+    const fsAccess = await checkFirestoreUserAccess(decoded.uid);
+
+    if (adminStore.isUserDeactivated(decoded.uid) || fsAccess?.isDeactivated) {
       res.status(403).json({
         success: false,
         message: 'Account deactivated',
@@ -99,11 +72,21 @@ export async function verifyFirebaseBearer(
       return;
     }
 
-    const email = typeof payload.email === 'string' ? payload.email : null;
-    const emailVerified = payload.email_verified === true;
-    const isAdmin = emailVerified && adminStore.isServerAdmin(uid);
+    const isAdmin =
+      decoded.emailVerified &&
+      (adminStore.isServerAdmin(decoded.uid) || Boolean(fsAccess?.isAdmin));
 
-    req.authUser = { uid, email, emailVerified, provider, isAdmin };
+    if (isAdmin && !adminStore.isServerAdmin(decoded.uid)) {
+      adminStore.registerAdminFromPersistence(decoded.uid, decoded.email);
+    }
+
+    req.authUser = {
+      uid: decoded.uid,
+      email: decoded.email,
+      emailVerified: decoded.emailVerified,
+      provider: decoded.provider,
+      isAdmin,
+    };
     next();
   } catch {
     res.status(401).json({

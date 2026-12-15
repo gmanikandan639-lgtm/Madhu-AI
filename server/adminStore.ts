@@ -113,6 +113,49 @@ class AdminAndUserStore {
     return this.adminUids.has(uid);
   }
 
+  registerAdminFromPersistence(uid: string, email: string | null): void {
+    this.adminUids.add(uid);
+    this.adminClaimed = true;
+    const existing = this.users.get(uid);
+    if (existing && existing.role !== 'admin') {
+      existing.role = 'admin';
+      this.users.set(uid, existing);
+    } else if (!existing && email) {
+      const nowIso = new Date().toISOString();
+      this.users.set(uid, {
+        uid,
+        fullName: email.split('@')[0] || 'Administrator',
+        email,
+        mobileNumber: '',
+        photoURL: '',
+        provider: 'firebase',
+        role: 'admin',
+        accountStatus: 'active',
+        emailVerified: true,
+        createdAt: nowIso,
+        lastLogin: nowIso,
+        totalRequests: 0,
+        totalFilesProcessed: 0,
+      });
+    }
+    this.saveToDisk();
+  }
+
+  markClaimedExternally(): void {
+    this.adminClaimed = true;
+    this.saveToDisk();
+  }
+
+  rollbackAdminClaim(uid: string): void {
+    this.adminUids.delete(uid);
+    const existing = this.users.get(uid);
+    if (existing) {
+      existing.role = 'user';
+      this.users.set(uid, existing);
+    }
+    this.saveToDisk();
+  }
+
   isSetupAvailable(): { adminClaimed: boolean; envKeyConfigured: boolean } {
     return {
       adminClaimed: this.adminClaimed,

@@ -200,7 +200,55 @@ export async function ensureUserProfile(
       };
     }
 
-    const existing = mapUserProfile(snap.data() as Record<string, unknown>, user.uid);
+    const raw = snap.data() as Record<string, unknown>;
+    const existing = mapUserProfile(raw, user.uid);
+    const needsLegacyMigration =
+      typeof raw.fullName !== 'string' ||
+      typeof raw.provider !== 'string' ||
+      typeof raw.role !== 'string' ||
+      typeof raw.accountStatus !== 'string' ||
+      typeof raw.emailVerified !== 'boolean' ||
+      !raw.lastLogin ||
+      !raw.updatedAt ||
+      'displayName' in raw;
+
+    if (needsLegacyMigration && existing.accountStatus === 'active') {
+      const normalizedPayload: Record<string, unknown> = {
+        uid: user.uid,
+        fullName: (overrides?.fullName || existing.fullName || user.displayName || 'Madhu User')
+          .trim()
+          .slice(0, 120),
+        email: (
+          user.emailVerified && user.email ? user.email : existing.email || user.email || 'user@example.com'
+        ).slice(0, 200),
+        mobileNumber: (overrides?.mobileNumber ?? existing.mobileNumber ?? '').trim().slice(0, 30),
+        provider: typeof raw.provider === 'string' && raw.provider ? raw.provider : provider,
+        role: raw.role === 'admin' ? 'admin' : 'user',
+        accountStatus: 'active',
+        emailVerified: Boolean(user.emailVerified),
+        preferredLanguage: existing.preferredLanguage || 'Auto',
+        theme: existing.theme === 'light' ? 'light' : 'dark',
+        createdAt: raw.createdAt || serverTimestamp(),
+        lastLogin: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      const photo = existing.photoURL || user.photoURL;
+      if (photo) {
+        normalizedPayload.photoURL = photo.slice(0, 8000);
+      }
+      await setDoc(userRef, normalizedPayload);
+      return {
+        ...existing,
+        fullName: String(normalizedPayload.fullName),
+        email: String(normalizedPayload.email),
+        mobileNumber: String(normalizedPayload.mobileNumber),
+        photoURL: photo || undefined,
+        provider: String(normalizedPayload.provider),
+        emailVerified: Boolean(user.emailVerified),
+        lastLoginMs: Date.now(),
+      };
+    }
+
     if (existing.accountStatus === 'active') {
       const updatePayload: Record<string, unknown> = {
         lastLogin: serverTimestamp(),

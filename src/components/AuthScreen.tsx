@@ -80,6 +80,12 @@ function mapFirebaseAuthError(err: unknown): string {
   if (msg.includes('auth/operation-not-allowed')) {
     return 'Email/Password sign-in is not yet enabled in Firebase Console → Authentication → Sign-in method. You can enable it there or use Continue with Google.';
   }
+  if (
+    msg.toLowerCase().includes('the client is offline') ||
+    msg.toLowerCase().includes('permission denied on the service')
+  ) {
+    return 'Unable to reach Cloud Firestore. Please verify that Cloud Firestore API is enabled and the (default) database is created in Firebase Console.';
+  }
   return msg;
 }
 
@@ -112,7 +118,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [forgotEmail, setForgotEmail] = useState('');
 
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(externalNotice || null);
+  const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const handleGoogleSignIn = async () => {
@@ -506,10 +512,33 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </>
             )}
 
-            {error && (
-              <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{error}</span>
+            {(error || externalNotice) && (
+              <div className="space-y-2 p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{error || externalNotice}</span>
+                </div>
+                {pendingUser && !blockedReason && externalNotice && (
+                  <div className="flex items-center gap-2 pt-1 pl-6">
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => void onAuthenticated()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-500 text-white text-[11px] font-medium disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+                      Retry Connection
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void logoutUser()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-300 dark:border-red-800 text-[11px] font-medium hover:bg-red-100 dark:hover:bg-red-900/40"
+                    >
+                      <LogOut className="w-3 h-3" />
+                      Sign Out
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

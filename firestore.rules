@@ -201,30 +201,44 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
-        && incoming().provider == existing().provider
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && (
           (
             isOwner(userId)
-            && existing().accountStatus == 'active'
-            && incoming().role == existing().role
-            && incoming().accountStatus == existing().accountStatus
+            && (!('accountStatus' in existing()) || existing().accountStatus == 'active')
+            && (
+              (!('role' in existing()) && incoming().role == 'user')
+              || ('role' in existing() && incoming().role == existing().role)
+            )
+            && (
+              (!('accountStatus' in existing()) && incoming().accountStatus == 'active')
+              || ('accountStatus' in existing() && incoming().accountStatus == existing().accountStatus)
+            )
+            && (!('provider' in existing()) || incoming().provider == existing().provider)
             && (incoming().email == existing().email || (isVerifiedUser() && incoming().email == request.auth.token.email))
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'fullName',
-              'mobileNumber',
-              'photoURL',
-              'preferredLanguage',
-              'theme',
-              'lastLogin',
-              'emailVerified',
-              'email',
-              'updatedAt'
-            ])
+            && (
+              !('fullName' in existing())
+              || !('provider' in existing())
+              || !('role' in existing())
+              || !('accountStatus' in existing())
+              || ('displayName' in existing())
+              || incoming().diff(existing()).affectedKeys().hasOnly([
+                'fullName',
+                'mobileNumber',
+                'photoURL',
+                'preferredLanguage',
+                'theme',
+                'lastLogin',
+                'emailVerified',
+                'email',
+                'updatedAt'
+              ])
+            )
           )
           || (
             isAdmin()
+            && incoming().provider == existing().provider
             && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'role', 'fullName', 'mobileNumber', 'updatedAt'])
           )
         );
@@ -385,14 +399,16 @@ service cloud.firestore {
 
     // /appConfig/{configId}
     match /appConfig/{configId} {
-      allow get: if isSignedIn() && isValidId(configId);
-      allow list: if isSignedIn();
+      allow get: if isSignedIn() && isValidId(configId) && configId != 'adminSetup';
+      allow list: if isAdmin();
       allow create: if isAdmin()
         && isValidId(configId)
+        && configId != 'adminSetup'
         && isValidAppConfig(incoming())
         && incoming().updatedAt == request.time;
       allow update: if isAdmin()
         && isValidId(configId)
+        && configId != 'adminSetup'
         && isValidAppConfig(incoming())
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['dailyFreeLimit', 'maxFileSizeMb', 'allowImageGen', 'maintenanceMode', 'requireEmailVerification', 'updatedBy', 'updatedAt']);

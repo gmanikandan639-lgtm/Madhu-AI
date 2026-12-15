@@ -8,6 +8,14 @@ import {
   type RequestWithAuth,
 } from './authMiddleware.ts';
 import { adminStore } from './adminStore.ts';
+import {
+  checkFirestoreUserAccess,
+  claimInitialAdminInFirestore,
+  getAdminSdkDiagnostics,
+  listUsersFromFirestoreAdmin,
+  saveSettingsToFirestoreAdmin,
+  setUserStatusInFirestoreAdmin,
+} from './firebaseAdmin.ts';
 import { classifyPrompt } from './classifier.ts';
 import {
   checkAndConsumeQuota,
@@ -123,6 +131,7 @@ export function createApiApp(): express.Express {
 
   app.get('/api/health', (_req, res) => {
     const settings = adminStore.getSettings();
+    const firebaseDiag = getAdminSdkDiagnostics();
     res.json({
       success: true,
       message: 'Service healthy',
@@ -131,11 +140,14 @@ export function createApiApp(): express.Express {
         service: 'madhu-assistant',
         geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
         requireEmailVerification: settings.requireEmailVerification,
+        firebaseProjectId: firebaseDiag.projectId,
+        firebaseDatabaseId: firebaseDiag.databaseId,
+        adminSdkConfigured: firebaseDiag.adminSdkConfigured,
       },
     });
   });
 
-  app.post('/api/auth/session', verifyFirebaseBearer, (req: RequestWithAuth, res) => {
+  app.post('/api/auth/session', verifyFirebaseBearer, async (req: RequestWithAuth, res) => {
     const authUser = req.authUser!;
     const body = (req.body || {}) as {
       fullName?: string;
@@ -151,6 +163,12 @@ export function createApiApp(): express.Express {
       mobileNumber: typeof body.mobileNumber === 'string' ? body.mobileNumber : undefined,
       photoURL: typeof body.photoURL === 'string' ? body.photoURL : undefined,
     });
+    const fsAccess = await checkFirestoreUserAccess(authUser.uid);
+    const setupStatus = adminStore.isSetupAvailable();
+    if (fsAccess?.adminClaimed) {
+      adminStore.markClaimedExternally();
+      setupStatus.adminClaimed = true;
+    }
     res.json({
       success: true,
       message: 'Session synchronized',
@@ -158,12 +176,12 @@ export function createApiApp(): express.Express {
         user: userRecord,
         isAdmin: authUser.isAdmin,
         settings: adminStore.getSettings(),
-        setupStatus: adminStore.isSetupAvailable(),
+        setupStatus,
       },
     });
   });
 
-  app.get('/api/auth/me', verifyFirebaseBearer, (req: RequestWithAuth, res) => {
+  app.get('/api/auth/me', verifyFirebaseBearer, async (req: RequestWithAuth, res) => {
     const authUser = req.authUser!;
     let userRecord = adminStore.getUser(authUser.uid);
     if (!userRecord) {
@@ -174,6 +192,12 @@ export function createApiApp(): express.Express {
         provider: authUser.provider,
       });
     }
+    const fsAccess = await checkFirestoreUserAccess(authUser.uid);
+    const setupStatus = adminStore.isSetupAvailable();
+    if (fsAccess?.adminClaimed) {
+      adminStore.markClaimedExternally();
+      setupStatus.adminClaimed = true;
+    }
     res.json({
       success: true,
       message: 'User session verified',
@@ -181,14 +205,14 @@ export function createApiApp(): express.Express {
         user: userRecord,
         isAdmin: authUser.isAdmin,
         settings: adminStore.getSettings(),
-        setupStatus: adminStore.isSetupAvailable(),
+        setupStatus,
       },
     });
   });
 
   const adminSetupFailures = new Map<string, { count: number; resetAt: number }>();
 
-  app.post('/api/admin/setup', verifyFirebaseBearer, (req: RequestWithAuth, res) => {
+  app.post('/api/admin/setup', verifyFirebaseBearer, async (req: RequestWithAuth, res) => {
     const authUser = req.authUser!;
     const attemptKey = `${authUser.uid}:${getClientIp(req)}`;
     const now = Date.now();
@@ -207,7 +231,18 @@ export function createApiApp(): express.Express {
       res.status(400).json({
         success: false,
         message: 'Setup key required',
-        error: 'Please enter the administrator setup key or passphrase.',
+        error: 'Please enter the administrator setup key.',
+      });
+      return;
+    }
+
+    const fsAccess = await checkFirestoreUserAccess(authUser.uid);
+    if (fsAccess?.adminClaimed) {
+      adminStore.markClaimedExternally();
+      res.status(403).json({
+        success: false,
+        message: 'Administrator setup rejected',
+        error: 'Initial administrator setup has already been completed and locked.',
       });
       return;
     }
@@ -232,12 +267,31 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const localUser = adminStore.getUser(authUser.uid);
+    const fsResult = await claimInitialAdminInFirestore({
+      uid: authUser.uid,
+      email: authUser.email,
+      fullName: localUser?.fullName,
+    });
+
+    if (fsResult && !fsResult.ok) {
+      adminStore.rollbackAdminClaim(authUser.uid);
+      adminStore.markClaimedExternally();
+      res.status(403).json({
+        success: false,
+        message: 'Administrator setup rejected',
+        error: fsResult.error || 'Initial administrator has already been claimed.',
+      });
+      return;
+    }
+
     adminSetupFailures.delete(attemptKey);
     res.json({
       success: true,
       message: 'Administrator privileges configured on server',
       data: {
         isAdmin: true,
+        persistedToFirestore: Boolean(fsResult?.ok),
         user: adminStore.getUser(authUser.uid),
       },
     });
@@ -602,8 +656,9 @@ export function createApiApp(): express.Express {
     }
   );
 
-  app.get('/api/admin/metrics', verifyFirebaseBearer, requireAdmin, (_req, res) => {
-    const users = adminStore.listUsers();
+  app.get('/api/admin/metrics', verifyFirebaseBearer, requireAdmin, async (_req, res) => {
+    const fsUsers = await listUsersFromFirestoreAdmin();
+    const users = fsUsers && fsUsers.length > 0 ? fsUsers : adminStore.listUsers();
     res.json({
       success: true,
       message: 'Admin metrics fetched successfully',
@@ -617,15 +672,17 @@ export function createApiApp(): express.Express {
     });
   });
 
-  app.get('/api/admin/users', verifyFirebaseBearer, requireAdmin, (_req, res) => {
+  app.get('/api/admin/users', verifyFirebaseBearer, requireAdmin, async (_req, res) => {
+    const fsUsers = await listUsersFromFirestoreAdmin();
+    const users = fsUsers && fsUsers.length > 0 ? fsUsers : adminStore.listUsers();
     res.json({
       success: true,
       message: 'Registered users fetched successfully',
-      data: { users: adminStore.listUsers() },
+      data: { users },
     });
   });
 
-  app.post('/api/admin/users/:uid/status', verifyFirebaseBearer, requireAdmin, (req: RequestWithAuth, res) => {
+  app.post('/api/admin/users/:uid/status', verifyFirebaseBearer, requireAdmin, async (req: RequestWithAuth, res) => {
     const targetUid = String(req.params.uid || '').trim();
     const { accountStatus } = (req.body || {}) as { accountStatus?: string };
     if (accountStatus !== 'active' && accountStatus !== 'deactivated') {
@@ -637,7 +694,8 @@ export function createApiApp(): express.Express {
       return;
     }
     const result = adminStore.setUserAccountStatus(targetUid, accountStatus, req.authUser!.uid);
-    if (!result.ok) {
+    const fsUpdated = await setUserStatusInFirestoreAdmin(targetUid, accountStatus);
+    if (!result.ok && !fsUpdated) {
       res.status(400).json({
         success: false,
         message: 'Unable to update account status',
@@ -648,11 +706,11 @@ export function createApiApp(): express.Express {
     res.json({
       success: true,
       message: `User account ${accountStatus === 'active' ? 'activated' : 'deactivated'} successfully`,
-      data: { user: result.user },
+      data: { user: result.user || { uid: targetUid, accountStatus } },
     });
   });
 
-  app.post('/api/admin/config', verifyFirebaseBearer, requireAdmin, (req: RequestWithAuth, res) => {
+  app.post('/api/admin/config', verifyFirebaseBearer, requireAdmin, async (req: RequestWithAuth, res) => {
     const {
       userDailyLimit,
       guestHourlyLimit,
@@ -685,6 +743,7 @@ export function createApiApp(): express.Express {
       },
       req.authUser!.uid
     );
+    await saveSettingsToFirestoreAdmin(updatedSettings);
     res.json({
       success: true,
       message: 'Configuration updated successfully',

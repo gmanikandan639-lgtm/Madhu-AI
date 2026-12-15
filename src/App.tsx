@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   auth,
+  FIREBASE_PROJECT_ID,
   logoutUser,
   refreshCurrentUser,
   resendVerificationEmail,
@@ -187,6 +188,13 @@ function MainApp() {
         const msg = err instanceof Error ? err.message : 'Unable to initialize user session.';
         if (msg.toLowerCase().includes('deactivated')) {
           setBlockedReason('deactivated');
+        } else if (
+          msg.toLowerCase().includes('the client is offline') ||
+          msg.toLowerCase().includes('permission denied on the service')
+        ) {
+          setAuthNotice(
+            `Cloud Firestore is not reachable for Firebase project "${FIREBASE_PROJECT_ID}". Ensure Cloud Firestore API is enabled, the (default) database is created, and Firestore rules are published in Firebase Console.`
+          );
         } else {
           setAuthNotice(msg);
         }
@@ -198,7 +206,14 @@ function MainApp() {
   );
 
   useEffect(() => {
-    testFirestoreConnection();
+    void testFirestoreConnection().then((ok) => {
+      if (!ok) {
+        setAuthNotice((prev) =>
+          prev ||
+          `Cloud Firestore is not reachable for Firebase project "${FIREBASE_PROJECT_ID}". Enable Cloud Firestore API and create the (default) database in Firebase Console, then refresh.`
+        );
+      }
+    });
     void fetchHealthPolicyApi()
       .then((health) => {
         setAppConfig((prev) => ({
@@ -558,7 +573,7 @@ function MainApp() {
   }
 
   // Mandatory Authentication & Account Status Gate (no guest access)
-  if (!user || user.isAnonymous || blockedReason) {
+  if (!user || user.isAnonymous || blockedReason || (!profile && authNotice)) {
     return (
       <AuthScreen
         theme={theme}
