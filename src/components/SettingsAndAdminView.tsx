@@ -1169,12 +1169,15 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
               Administrator Initialization
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              No administrator has been registered on this server yet. To claim the initial admin role securely on the backend, ensure your email is verified and{' '}
-              {setupStatus.envKeyConfigured
-                ? 'enter your server administrator setup key.'
-                : 'create a secure setup passphrase (minimum 10 characters). Once claimed, this setup permanently locks.'}
+              No administrator has been registered on this environment yet. Claiming initial admin access is permitted once and verified strictly against the server environment secret.
             </p>
-            {!user.emailVerified ? (
+            {!setupStatus.envKeyConfigured ? (
+              <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
+                The administrator setup secret is not yet configured on this server. Add it in AI Studio{' '}
+                <strong>Settings → Secrets</strong> (for preview) or Vercel{' '}
+                <strong>Project Settings → Environment Variables</strong> (for production), then reload.
+              </div>
+            ) : !user.emailVerified ? (
               <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200">
                 Verify your email address first in My Profile before claiming administrator access.
               </div>
@@ -1184,11 +1187,8 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
                   type="password"
                   value={adminSetupKey}
                   onChange={(e) => setAdminSetupKey(e.target.value)}
-                  placeholder={
-                    setupStatus.envKeyConfigured
-                      ? 'Enter server administrator setup key'
-                      : 'Create setup passphrase (10+ characters)'
-                  }
+                  placeholder="Enter server administrator setup key"
+                  autoComplete="off"
                   required
                   className="flex-1 px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                 />

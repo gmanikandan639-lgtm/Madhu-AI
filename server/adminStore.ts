@@ -125,37 +125,33 @@ class AdminAndUserStore {
     email: string | null;
     emailVerified: boolean;
     setupKey: string;
-  }): { ok: boolean; error?: string } {
+  }): { ok: boolean; status?: number; error?: string } {
     if (this.adminClaimed) {
       return {
         ok: false,
+        status: 403,
         error: 'Initial administrator setup has already been completed and locked.',
       };
     }
 
     if (!params.emailVerified) {
-      return { ok: false, error: 'Admin accounts require a verified email address.' };
+      return { ok: false, status: 403, error: 'Admin accounts require a verified email address.' };
     }
 
     const envKey = (process.env.ADMIN_SETUP_KEY || '').trim();
-    const provided = params.setupKey.trim();
+    if (!envKey) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'Administrator setup key is not configured in server environment secrets.',
+      };
+    }
 
-    if (envKey) {
-      const expectedDigest = crypto.createHash('sha256').update(envKey).digest();
-      const providedDigest = crypto.createHash('sha256').update(provided).digest();
-      if (!crypto.timingSafeEqual(expectedDigest, providedDigest)) {
-        return { ok: false, error: 'Invalid administrator setup key.' };
-      }
-    } else {
-      if (provided.length < 10) {
-        return {
-          ok: false,
-          error: 'Setup passphrase must be at least 10 characters long.',
-        };
-      }
-      const salt = crypto.randomBytes(16).toString('hex');
-      const derived = crypto.scryptSync(provided, salt, 32).toString('hex');
-      this.setupPassphraseHash = `${salt}:${derived}`;
+    const provided = params.setupKey.trim();
+    const expectedDigest = crypto.createHash('sha256').update(envKey).digest();
+    const providedDigest = crypto.createHash('sha256').update(provided).digest();
+    if (!crypto.timingSafeEqual(expectedDigest, providedDigest)) {
+      return { ok: false, status: 403, error: 'Invalid administrator setup key.' };
     }
 
     this.adminUids.add(params.uid);

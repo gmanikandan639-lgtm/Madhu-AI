@@ -220,9 +220,11 @@ export function createApiApp(): express.Express {
     });
 
     if (!result.ok) {
-      const nextCount = record && now < record.resetAt ? record.count + 1 : 1;
-      adminSetupFailures.set(attemptKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
-      res.status(403).json({
+      if (result.status !== 503) {
+        const nextCount = record && now < record.resetAt ? record.count + 1 : 1;
+        adminSetupFailures.set(attemptKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
+      }
+      res.status(result.status || 403).json({
         success: false,
         message: 'Administrator setup rejected',
         error: result.error || 'Unable to claim administrator access.',
