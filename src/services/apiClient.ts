@@ -8,11 +8,154 @@ export interface UsageInfo {
   unlimited?: boolean;
 }
 
+export interface ModelExecutionMeta {
+  primaryModel: string;
+  modelUsed: string;
+  fallbackUsed: boolean;
+  attempts: number;
+}
+
+export interface GroundedSourceLink {
+  title: string;
+  url: string;
+  domain: string;
+}
+
+export interface SearchSuggestionItem {
+  label: string;
+  url: string;
+}
+
+export interface GroundingPayload {
+  searchEngine: 'google_search' | 'live_web_feeds' | 'open_meteo' | 'exchange_rate_api' | 'cricapi';
+  retrievedAtIso: string;
+  sources: GroundedSourceLink[];
+  searchQueries: string[];
+  searchSuggestions: SearchSuggestionItem[];
+}
+
+export interface CricketBatterRow {
+  name: string;
+  dismissal: string;
+  runs: number;
+  balls: number;
+  fours: number;
+  sixes: number;
+  strikeRate: string;
+}
+
+export interface CricketBowlerRow {
+  name: string;
+  overs: string;
+  maidens: number;
+  runs: number;
+  wickets: number;
+  economy: string;
+}
+
+export interface CricketInningsScore {
+  inning: string;
+  runs: number;
+  wickets: number;
+  overs: number | string;
+  runRate?: string;
+  batters?: CricketBatterRow[];
+  bowlers?: CricketBowlerRow[];
+}
+
+export interface LiveCricketCard {
+  providerConfigured: boolean;
+  providerName: string;
+  matchId?: string;
+  name: string;
+  matchType?: string;
+  status: string;
+  venue?: string;
+  dateTimeGMT?: string;
+  matchStarted?: boolean;
+  matchEnded?: boolean;
+  isLive: boolean;
+  teams?: string[];
+  innings: CricketInningsScore[];
+  upcomingFixtures?: Array<{
+    name: string;
+    matchType?: string;
+    dateTimeGMT?: string;
+    venue?: string;
+    status: string;
+  }>;
+  lastUpdatedIso: string;
+  sourceUrl?: string;
+  note?: string;
+}
+
+export interface LiveWeatherCard {
+  locationName: string;
+  country?: string;
+  latitude: number;
+  longitude: number;
+  timezone: string;
+  temperatureC: number;
+  feelsLikeC: number;
+  humidityPct: number;
+  windKmh: number;
+  precipitationMm: number;
+  rainChanceTodayPct?: number;
+  condition: string;
+  advisory?: string;
+  dailyForecast: Array<{
+    date: string;
+    condition: string;
+    minC: number;
+    maxC: number;
+    rainProbPct: number;
+  }>;
+  providerName: string;
+  sourceUrl: string;
+  lastUpdatedIso: string;
+}
+
+export interface LiveCurrencyCard {
+  amount: number;
+  fromCurrency: string;
+  toCurrency: string;
+  rate: number;
+  convertedAmount: number;
+  rateDate: string;
+  providerName: string;
+  secondaryRateNote?: string;
+  sourceUrl: string;
+  lastUpdatedIso: string;
+}
+
+export interface LiveDataBundle {
+  cricketCard?: LiveCricketCard;
+  weatherCard?: LiveWeatherCard;
+  currencyCard?: LiveCurrencyCard;
+  cricketNotice?: string;
+}
+
 export interface HealthResponse {
   ok: boolean;
   service: string;
   accessMode: 'public';
   geminiConfigured: boolean;
+  models?: {
+    primaryModel: string;
+    fallbackModel: string | null;
+  };
+  concurrency?: {
+    active: number;
+    queued: number;
+    maxConcurrent: number;
+    maxQueue: number;
+  };
+  liveCapabilities?: {
+    googleSearchGrounding: boolean;
+    liveWeather: string;
+    liveCurrency: string;
+    liveCricketApiConfigured: boolean;
+  };
   firebaseProjectId: string;
   maxFileSizeMb: number;
 }
@@ -23,6 +166,9 @@ export interface ChatApiResponse {
   replyMarkdown: string;
   suggestedTitle: string;
   artifact?: GeneratedArtifactSpec;
+  modelMeta?: ModelExecutionMeta;
+  grounding?: GroundingPayload;
+  liveData?: LiveDataBundle;
   attachments?: Array<{
     filename: string;
     extension: string;
@@ -32,11 +178,38 @@ export interface ChatApiResponse {
   usage: UsageInfo;
 }
 
+export class ApiRequestError extends Error {
+  readonly status: number;
+  readonly retryable: boolean;
+  readonly errorCode: string;
+  readonly retryAfterSec?: number;
+
+  constructor(
+    message: string,
+    opts: {
+      status: number;
+      retryable: boolean;
+      errorCode?: string;
+      retryAfterSec?: number;
+    }
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = opts.status;
+    this.retryable = opts.retryable;
+    this.errorCode = opts.errorCode || 'REQUEST_FAILED';
+    this.retryAfterSec = opts.retryAfterSec;
+  }
+}
+
 interface ApiEnvelope<T> {
   success?: boolean;
   message?: string;
   data?: T;
   error?: string;
+  retryable?: boolean;
+  errorCode?: string;
+  retryAfterSec?: number;
 }
 
 const API_BASE = (
@@ -56,7 +229,14 @@ export async function safeFetchJson<T>(path: string, init?: RequestInit): Promis
     if (err instanceof Error && err.name === 'AbortError') {
       throw err;
     }
-    throw new Error('Network error: unable to reach Madhu server. Check your internet connection.');
+    throw new ApiRequestError(
+      'Unable to connect to the server. Please check your connection and try again.',
+      {
+        status: 0,
+        retryable: true,
+        errorCode: 'NETWORK_ERROR',
+      }
+    );
   }
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -64,16 +244,21 @@ export async function safeFetchJson<T>(path: string, init?: RequestInit): Promis
   try {
     rawText = await res.text();
   } catch {
-    throw new Error(`Unable to read server response (HTTP ${res.status}).`);
+    throw new ApiRequestError('Unable to read the server response. Please try again.', {
+      status: res.status,
+      retryable: res.status >= 500 || res.status === 429,
+      errorCode: 'READ_FAILED',
+    });
   }
 
   const trimmed = rawText.trim();
 
   if (!trimmed) {
-    if (!res.ok) {
-      throw new Error(`Server returned an empty error response (HTTP ${res.status}).`);
-    }
-    throw new Error('Server returned an empty response where JSON was expected.');
+    throw new ApiRequestError('The server returned an empty response. Please try again.', {
+      status: res.status,
+      retryable: res.status >= 500 || res.status === 429 || res.status === 0,
+      errorCode: 'EMPTY_RESPONSE',
+    });
   }
 
   const looksLikeJson =
@@ -82,15 +267,13 @@ export async function safeFetchJson<T>(path: string, init?: RequestInit): Promis
     trimmed.startsWith('[');
 
   if (!looksLikeJson) {
-    const lower = trimmed.toLowerCase();
-    if (lower.startsWith('<!doctype') || lower.startsWith('<html') || lower.includes('<body')) {
-      throw new Error(
-        `API endpoint returned an HTML page instead of JSON (HTTP ${res.status}). Verify that ${path} is routed to the backend server.`
-      );
-    }
-    const cleanSnippet = trimmed.replace(/\s+/g, ' ').slice(0, 180);
-    throw new Error(
-      `API endpoint returned an unexpected text response (HTTP ${res.status}): ${cleanSnippet}`
+    throw new ApiRequestError(
+      'The service is temporarily unavailable. Please wait a moment and try again.',
+      {
+        status: res.status,
+        retryable: res.status >= 500 || res.status === 429,
+        errorCode: 'UNEXPECTED_RESPONSE',
+      }
     );
   }
 
@@ -98,15 +281,36 @@ export async function safeFetchJson<T>(path: string, init?: RequestInit): Promis
   try {
     parsed = JSON.parse(trimmed) as ApiEnvelope<T> & Record<string, unknown>;
   } catch {
-    throw new Error(`Received invalid JSON from server (HTTP ${res.status}).`);
+    throw new ApiRequestError('Received an unreadable response from the server. Please try again.', {
+      status: res.status,
+      retryable: res.status >= 500,
+      errorCode: 'INVALID_JSON',
+    });
   }
 
   if (!res.ok || parsed.success === false) {
     const errMsg =
       (typeof parsed.error === 'string' && parsed.error) ||
       (typeof parsed.message === 'string' && parsed.message) ||
-      `Request failed with status HTTP ${res.status}.`;
-    throw new Error(errMsg);
+      'Unable to complete your request right now. Please try again.';
+    const retryAfterHeader = Number(res.headers.get('retry-after'));
+    const retryAfterSec =
+      typeof parsed.retryAfterSec === 'number'
+        ? parsed.retryAfterSec
+        : Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
+          ? retryAfterHeader
+          : undefined;
+    const isRetryable =
+      typeof parsed.retryable === 'boolean'
+        ? parsed.retryable
+        : res.status === 429 || res.status === 503 || res.status === 504 || res.status === 500;
+
+    throw new ApiRequestError(errMsg, {
+      status: res.status,
+      retryable: isRetryable,
+      errorCode: typeof parsed.errorCode === 'string' ? parsed.errorCode : `HTTP_${res.status}`,
+      retryAfterSec,
+    });
   }
 
   if (parsed.success === true && 'data' in parsed && parsed.data !== undefined) {
@@ -155,12 +359,15 @@ export async function translateResponseApi(params: {
   text: string;
   targetLanguage: string;
   tone?: 'formal' | 'conversational' | 'professional';
-}): Promise<{ translated: string; usage: UsageInfo }> {
-  return safeFetchJson<{ translated: string; usage: UsageInfo }>('/api/translate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
+}): Promise<{ translated: string; modelMeta?: ModelExecutionMeta; usage: UsageInfo }> {
+  return safeFetchJson<{ translated: string; modelMeta?: ModelExecutionMeta; usage: UsageInfo }>(
+    '/api/translate',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    }
+  );
 }
 
 export async function analyzeFileApi(file: File, prompt?: string) {
@@ -176,6 +383,7 @@ export async function analyzeFileApi(file: File, prompt?: string) {
       extractedPreview: string;
     };
     analysis: string;
+    modelMeta?: ModelExecutionMeta;
     usage: UsageInfo;
   }>('/api/analyze-file', {
     method: 'POST',
@@ -189,10 +397,32 @@ export async function generateImageApi(prompt: string, aspectRatio: string) {
     imageDataUrl?: string;
     message: string;
     requiresPaidKey?: boolean;
+    modelUsed?: string;
     usage?: UsageInfo;
   }>('/api/image', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ prompt, aspectRatio }),
   });
+}
+
+export async function fetchLiveCricketRefreshApi(params: {
+  q?: string;
+  matchId?: string;
+  refresh?: boolean;
+}): Promise<{
+  configured: boolean;
+  card?: LiveCricketCard;
+  error?: string;
+}> {
+  const qs = new URLSearchParams();
+  if (params.q) qs.set('q', params.q);
+  if (params.matchId) qs.set('matchId', params.matchId);
+  if (params.refresh) qs.set('refresh', '1');
+  const query = qs.toString();
+  return safeFetchJson<{
+    configured: boolean;
+    card?: LiveCricketCard;
+    error?: string;
+  }>(`/api/live/cricket${query ? `?${query}` : ''}`);
 }

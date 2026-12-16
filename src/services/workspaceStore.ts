@@ -19,6 +19,8 @@ export interface ChatMessageRecord {
   artifactType: 'none' | 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'txt' | 'image';
   artifactName?: string;
   artifactData?: string;
+  groundingJson?: string;
+  liveDataJson?: string;
   createdAtMs: number;
 }
 

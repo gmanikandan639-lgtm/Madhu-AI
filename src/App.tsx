@@ -18,19 +18,34 @@ import {
   type SavedFileRecord,
 } from './services/workspaceStore';
 import {
+  ApiRequestError,
   fetchHealthApi,
   fetchServerUsage,
   sendChatRequest,
+  type GroundingPayload,
+  type LiveDataBundle,
   type UsageInfo,
 } from './services/apiClient';
 import type { GeneratedArtifactSpec } from './services/documentGenerator';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar, type WorkspaceSection } from './components/Sidebar';
-import { ChatWorkspace, type UiChatMessage } from './components/ChatWorkspace';
+import {
+  ChatWorkspace,
+  type ChatErrorState,
+  type UiChatMessage,
+} from './components/ChatWorkspace';
 import { PdfToolsView } from './components/PdfToolsView';
 import { ImageCreatorView } from './components/ImageCreatorView';
 import { SavedFilesView } from './components/SavedFilesView';
 import { SettingsAndAdminView } from './components/SettingsAndAdminView';
+
+interface SendMessageParams {
+  prompt: string;
+  files: File[];
+  mode: string;
+  actionType?: 'normal' | 'continue' | 'regenerate';
+  editIndex?: number;
+}
 
 function MainApp() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -51,8 +66,12 @@ function MainApp() {
   const [usage, setUsage] = useState<UsageInfo | null>(null);
 
   const [loading, setLoading] = useState(false);
-  const [chatError, setChatError] = useState<string | null>(null);
+  const [chatError, setChatError] = useState<ChatErrorState | null>(null);
+  const [clearInputSignal, setClearInputSignal] = useState(0);
+
   const abortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+  const lastFailedParamsRef = useRef<SendMessageParams | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -131,6 +150,8 @@ function MainApp() {
     setActiveChatId(null);
     setMessages([]);
     setSavedFiles([]);
+    setChatError(null);
+    lastFailedParamsRef.current = null;
   };
 
   const handleNewChat = () => {
@@ -138,12 +159,14 @@ function MainApp() {
     setActiveChatId(null);
     setMessages([]);
     setChatError(null);
+    lastFailedParamsRef.current = null;
   };
 
   const handleSelectChat = async (chatId: string) => {
     setActiveSection('chat');
     setActiveChatId(chatId);
     setChatError(null);
+    lastFailedParamsRef.current = null;
     try {
       const loaded = await loadChatMessages(chatId);
       setMessages(
@@ -156,6 +179,22 @@ function MainApp() {
               parsedArtifact = undefined;
             }
           }
+          let parsedGrounding: GroundingPayload | undefined;
+          if (m.groundingJson) {
+            try {
+              parsedGrounding = JSON.parse(m.groundingJson) as GroundingPayload;
+            } catch {
+              parsedGrounding = undefined;
+            }
+          }
+          let parsedLiveData: LiveDataBundle | undefined;
+          if (m.liveDataJson) {
+            try {
+              parsedLiveData = JSON.parse(m.liveDataJson) as LiveDataBundle;
+            } catch {
+              parsedLiveData = undefined;
+            }
+          }
           return {
             id: m.id,
             role: m.role,
@@ -166,12 +205,18 @@ function MainApp() {
             artifactType: m.artifactType,
             artifactName: m.artifactName,
             artifact: parsedArtifact,
+            grounding: parsedGrounding,
+            liveData: parsedLiveData,
             createdAtMs: m.createdAtMs,
           };
         })
       );
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'Unable to load chat messages.');
+      setChatError({
+        message: err instanceof Error ? err.message : 'Unable to load chat messages.',
+        retryable: false,
+        canRetry: false,
+      });
     }
   };
 
@@ -194,18 +239,17 @@ function MainApp() {
   };
 
   const handleSendMessage = useCallback(
-    async (params: {
-      prompt: string;
-      files: File[];
-      mode: string;
-      actionType?: 'normal' | 'continue' | 'regenerate';
-      editIndex?: number;
-    }) => {
+    async (params: SendMessageParams): Promise<boolean> => {
+      if (inFlightRef.current) {
+        return false;
+      }
+      inFlightRef.current = true;
       setChatError(null);
       setLoading(true);
       const controller = new AbortController();
       abortRef.current = controller;
 
+      const previousMessagesSnapshot = [...messages];
       let baseMessages = [...messages];
       if (typeof params.editIndex === 'number') {
         baseMessages = baseMessages.slice(0, params.editIndex);
@@ -253,6 +297,7 @@ function MainApp() {
         });
 
         setUsage(res.usage);
+        lastFailedParamsRef.current = null;
 
         const assistantMsgId = makeSafeId('msg');
         const assistantMsg: UiChatMessage = {
@@ -265,6 +310,9 @@ function MainApp() {
           artifactType: res.artifact ? res.artifact.type : 'none',
           artifactName: res.artifact ? res.artifact.filename : undefined,
           artifact: res.artifact,
+          modelMeta: res.modelMeta,
+          grounding: res.grounding,
+          liveData: res.liveData,
           createdAtMs: Date.now(),
         };
 
@@ -274,7 +322,13 @@ function MainApp() {
           const mergedContent = `${prev.content}\n\n${res.replyMarkdown}`;
           nextMessages = [
             ...workingMessages.slice(0, -1),
-            { ...prev, content: mergedContent },
+            {
+              ...prev,
+              content: mergedContent,
+              modelMeta: res.modelMeta ?? prev.modelMeta,
+              grounding: res.grounding ?? prev.grounding,
+              liveData: res.liveData ?? prev.liveData,
+            },
           ];
         } else {
           nextMessages = [...workingMessages, assistantMsg];
@@ -311,6 +365,8 @@ function MainApp() {
         }
 
         const artifactJson = res.artifact ? JSON.stringify(res.artifact) : undefined;
+        const groundingJson = res.grounding ? JSON.stringify(res.grounding) : undefined;
+        const liveDataJson = res.liveData ? JSON.stringify(res.liveData) : undefined;
         await saveChatMessage({
           id: assistantMsg.id,
           chatId: currentCid,
@@ -322,18 +378,43 @@ function MainApp() {
           artifactType: assistantMsg.artifactType,
           artifactName: assistantMsg.artifactName,
           artifactData: artifactJson,
+          groundingJson,
+          liveDataJson,
         });
+
+        setClearInputSignal((n) => n + 1);
+        return true;
       } catch (err) {
+        // Restore pre-failure conversation state so no duplicate user bubbles remain
+        setMessages(previousMessagesSnapshot);
+
         if ((err as Error).name !== 'AbortError') {
-          setChatError(err instanceof Error ? err.message : 'Unable to reach Madhu.');
+          lastFailedParamsRef.current = params;
+          const isApiErr = err instanceof ApiRequestError;
+          setChatError({
+            message:
+              err instanceof Error
+                ? err.message
+                : 'The AI model is temporarily busy. Please try again in a few seconds.',
+            retryable: isApiErr ? err.retryable : true,
+            canRetry: isApiErr ? err.retryable : true,
+          });
         }
+        return false;
       } finally {
         setLoading(false);
         abortRef.current = null;
+        inFlightRef.current = false;
       }
     },
     [activeChatId, messages, preferredLanguage]
   );
+
+  const handleRetryLastRequest = useCallback(async () => {
+    const failed = lastFailedParamsRef.current;
+    if (!failed || inFlightRef.current) return;
+    await handleSendMessage(failed);
+  }, [handleSendMessage]);
 
   const handleFeedback = async (messageId: string, rating: 'up' | 'down') => {
     setMessages((prev) =>
@@ -407,6 +488,8 @@ function MainApp() {
           if (sec === 'writing' || sec === 'excel' || sec === 'reports') {
             setActiveChatId(null);
             setMessages([]);
+            setChatError(null);
+            lastFailedParamsRef.current = null;
           }
         }}
         onNewChat={handleNewChat}
@@ -473,10 +556,14 @@ function MainApp() {
             activePreset={chatPreset}
             preferredLanguage={preferredLanguage}
             isSavedChat={activeChatSaved}
+            clearInputSignal={clearInputSignal}
             onSendMessage={handleSendMessage}
+            onRetryLastRequest={handleRetryLastRequest}
+            onDismissError={() => setChatError(null)}
             onCancelGeneration={() => {
               abortRef.current?.abort();
               setLoading(false);
+              inFlightRef.current = false;
             }}
             onFeedback={handleFeedback}
             onToggleSaveChat={handleToggleSaveChat}

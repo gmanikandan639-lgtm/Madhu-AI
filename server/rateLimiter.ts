@@ -104,6 +104,7 @@ export function checkAndConsumePublicQuota(ip: string): {
     return {
       allowed: false,
       reason: `Daily fair-use limit (${DAILY_LIMIT} requests/day) reached for your connection. Please try again tomorrow.`,
+      retryAfterSec: 60,
       remainingDaily: 0,
       dailyLimit: DAILY_LIMIT,
       dailyUsed: entry.dailyCount,
@@ -137,4 +138,110 @@ export function getPublicUsageSummary(ip: string) {
     isGuest: false,
     unlimited: false,
   };
+}
+
+export class ConcurrencyLimitError extends Error {
+  readonly retryAfterSec: number;
+
+  constructor(message: string, retryAfterSec = 3) {
+    super(message);
+    this.name = 'ConcurrencyLimitError';
+    this.retryAfterSec = retryAfterSec;
+  }
+}
+
+export function createConcurrencyLimiter(opts?: {
+  maxConcurrent?: number;
+  maxQueue?: number;
+  queueTimeoutMs?: number;
+}) {
+  const maxConcurrent = opts?.maxConcurrent ?? parseEnvPositiveInt('GEMINI_MAX_CONCURRENCY', 5);
+  const maxQueue = opts?.maxQueue ?? parseEnvPositiveInt('GEMINI_MAX_QUEUE', 15);
+  const queueTimeoutMs = opts?.queueTimeoutMs ?? parseEnvPositiveInt('GEMINI_QUEUE_TIMEOUT_MS', 8000);
+
+  let activeCount = 0;
+  const waitQueue: Array<{
+    resolve: () => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
+
+  function acquire(): Promise<void> {
+    if (activeCount < maxConcurrent) {
+      activeCount += 1;
+      return Promise.resolve();
+    }
+
+    if (waitQueue.length >= maxQueue) {
+      return Promise.reject(
+        new ConcurrencyLimitError(
+          'Madhu AI is currently serving many simultaneous visitors. Please retry in a few seconds.',
+          4
+        )
+      );
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      const waiter = {
+        resolve: () => {
+          clearTimeout(waiter.timer);
+          activeCount += 1;
+          resolve();
+        },
+        reject: (err: Error) => {
+          clearTimeout(waiter.timer);
+          reject(err);
+        },
+        timer: setTimeout(() => {
+          const idx = waitQueue.indexOf(waiter);
+          if (idx !== -1) waitQueue.splice(idx, 1);
+          reject(
+            new ConcurrencyLimitError(
+              'The AI queue is temporarily busy due to high visitor traffic. Please retry in a few seconds.',
+              4
+            )
+          );
+        }, queueTimeoutMs),
+      };
+      waitQueue.push(waiter);
+    });
+  }
+
+  function release(): void {
+    activeCount = Math.max(0, activeCount - 1);
+    const next = waitQueue.shift();
+    if (next) {
+      next.resolve();
+    }
+  }
+
+  async function run<T>(task: () => Promise<T>): Promise<T> {
+    await acquire();
+    try {
+      return await task();
+    } finally {
+      release();
+    }
+  }
+
+  function getStats() {
+    return {
+      active: activeCount,
+      queued: waitQueue.length,
+      maxConcurrent,
+      maxQueue,
+    };
+  }
+
+  return { run, getStats };
+}
+
+const defaultConcurrencyLimiter = createConcurrencyLimiter();
+
+export async function withGeminiConcurrencySlot<T>(task: () => Promise<T>): Promise<T> {
+  return defaultConcurrencyLimiter.run(task);
+}
+
+export function getConcurrencyStats() {
+  return defaultConcurrencyLimiter.getStats();
 }

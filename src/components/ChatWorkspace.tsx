@@ -28,6 +28,10 @@ import {
   BookOpen,
   Lightbulb,
   PenLine,
+  Trophy,
+  CloudSun,
+  TrendingUp,
+  Globe,
 } from 'lucide-react';
 import {
   downloadDocx,
@@ -38,7 +42,13 @@ import {
   type GeneratedArtifactSpec,
 } from '../services/documentGenerator';
 import { compressImageFile } from '../services/imageCompression';
-import { translateResponseApi } from '../services/apiClient';
+import {
+  translateResponseApi,
+  type GroundingPayload,
+  type LiveDataBundle,
+  type ModelExecutionMeta,
+} from '../services/apiClient';
+import { GroundingFooterView, LiveCardsBundleView } from './LiveCards';
 import type { WorkspaceSection } from './Sidebar';
 
 export interface UiChatMessage {
@@ -51,24 +61,36 @@ export interface UiChatMessage {
   artifactType: 'none' | 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'txt' | 'image';
   artifactName?: string;
   artifact?: GeneratedArtifactSpec;
+  modelMeta?: ModelExecutionMeta;
+  grounding?: GroundingPayload;
+  liveData?: LiveDataBundle;
   attachments?: Array<{ filename: string; summaryInfo: string }>;
   createdAtMs: number;
+}
+
+export interface ChatErrorState {
+  message: string;
+  retryable: boolean;
+  canRetry: boolean;
 }
 
 interface ChatWorkspaceProps {
   messages: UiChatMessage[];
   loading: boolean;
-  error: string | null;
+  error: ChatErrorState | null;
   activePreset: 'chat' | 'writing' | 'excel' | 'reports';
   preferredLanguage: string;
   isSavedChat: boolean;
+  clearInputSignal: number;
   onSendMessage: (params: {
     prompt: string;
     files: File[];
     mode: string;
     actionType?: 'normal' | 'continue' | 'regenerate';
     editIndex?: number;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
+  onRetryLastRequest: () => Promise<void>;
+  onDismissError: () => void;
   onCancelGeneration: () => void;
   onFeedback: (messageId: string, rating: 'up' | 'down') => void;
   onToggleSaveChat: () => void;
@@ -134,6 +156,30 @@ const SHORTCUTS: Array<{
     prompt: 'Write a clean, parameterized SQL query and TypeScript helper to paginate orders by created_at without missing rows.',
     icon: <Code2 className="w-4 h-4 text-violet-500" />,
   },
+  {
+    title: 'Live Cricket Scores',
+    subtitle: 'Match scores, run rates, scorecards & fixtures',
+    prompt: "What is India's current ODI score and match status?",
+    icon: <Trophy className="w-4 h-4 text-indigo-500" />,
+  },
+  {
+    title: 'Weather & Forecast',
+    subtitle: 'Live temperature, rain probability & advisories',
+    prompt: 'What is the weather in Chennai now?',
+    icon: <CloudSun className="w-4 h-4 text-violet-500" />,
+  },
+  {
+    title: 'Currency & Gold Rate',
+    subtitle: 'Live FX conversion & today gold/silver rates',
+    prompt: 'Convert 100 USD into INR',
+    icon: <TrendingUp className="w-4 h-4 text-indigo-500" />,
+  },
+  {
+    title: 'Live News & RBI',
+    subtitle: 'Real-time news, circulars & web research',
+    prompt: 'What is the latest RBI announcement and Indian banking update?',
+    icon: <Globe className="w-4 h-4 text-violet-500" />,
+  },
 ];
 
 const PRESET_BANNERS: Record<
@@ -176,7 +222,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   activePreset,
   preferredLanguage,
   isSavedChat,
+  clearInputSignal,
   onSendMessage,
+  onRetryLastRequest,
+  onDismissError,
   onCancelGeneration,
   onFeedback,
   onToggleSaveChat,
@@ -200,10 +249,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, loading]);
+
+  useEffect(() => {
+    if (clearInputSignal > 0) {
+      setInput('');
+      setFiles([]);
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
+    }
+  }, [clearInputSignal]);
 
   const handleAttachFiles = async (selected: FileList | null) => {
     if (!selected) return;
@@ -282,24 +342,31 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (loading) return;
+    if (loading || submitLockRef.current) return;
     if (!input.trim() && files.length === 0) return;
 
     const currentPrompt = input.trim();
     const currentFiles = [...files];
-    setInput('');
-    setFiles([]);
+    submitLockRef.current = true;
     setVoiceError(null);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-    }
 
-    await onSendMessage({
-      prompt: currentPrompt,
-      files: currentFiles,
-      mode: activePreset === 'chat' ? 'auto' : activePreset === 'reports' ? 'report' : activePreset,
-      actionType: 'normal',
-    });
+    try {
+      const ok = await onSendMessage({
+        prompt: currentPrompt,
+        files: currentFiles,
+        mode: activePreset === 'chat' ? 'auto' : activePreset === 'reports' ? 'report' : activePreset,
+        actionType: 'normal',
+      });
+      if (ok) {
+        setInput('');
+        setFiles([]);
+        if (textareaRef.current) {
+          textareaRef.current.style.height = 'auto';
+        }
+      }
+    } finally {
+      submitLockRef.current = false;
+    }
   };
 
   const handleCopy = async (id: string, text: string) => {
@@ -365,6 +432,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         ref={textareaRef}
         rows={messages.length === 0 ? 3 : 2}
         value={input}
+        readOnly={loading}
         onChange={(e) => {
           setInput(e.target.value);
           e.target.style.height = 'auto';
@@ -373,11 +441,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
-            handleSubmit();
+            void handleSubmit();
           }
         }}
-        placeholder="Ask Madhu anything — write, translate, build Excel formulas, analyze files, generate DOCX/PPTX, or debug code..."
-        className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+        placeholder="Ask Madhu anything — live cricket, weather, currency, RBI/banking news, Excel, translation, DOCX/PPTX, or code..."
+        className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none disabled:opacity-60"
       />
 
       <div className="flex items-center justify-between gap-2 px-3 pb-3 pt-1">
@@ -502,8 +570,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           {renderComposer()}
 
           {error && (
-            <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs sm:text-sm text-red-700 dark:text-red-300">
-              {error}
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/70 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+              <span className="flex-1 min-w-[200px]">{error.message}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {error.canRetry && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void onRetryLastRequest()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Retry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onDismissError}
+                  aria-label="Dismiss error"
+                  className="p-1 rounded-md text-amber-700 dark:text-amber-300 hover:bg-amber-200/50 dark:hover:bg-amber-900/50"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -658,12 +747,18 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 ) : (
                   <div className="w-full space-y-2.5">
                     {/* Clean unboxed metadata line (Zero-Pill Rule) */}
-                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                       <span className="font-semibold text-indigo-600 dark:text-indigo-400">
                         Madhu
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>{msg.taskLabel}</span>
+                      {msg.modelMeta?.fallbackUsed && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Backup model: {msg.modelMeta.modelUsed}</span>
+                        </>
+                      )}
                       {override && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -679,10 +774,25 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       </span>
                     </div>
 
+                    {/* Live Structured Data Cards (Cricket Scorecard, Weather, FX) */}
+                    {msg.liveData && (
+                      <LiveCardsBundleView
+                        liveData={msg.liveData}
+                        promptHint={
+                          idx > 0 && messages[idx - 1]?.role === 'user'
+                            ? messages[idx - 1].content
+                            : undefined
+                        }
+                      />
+                    )}
+
                     {/* Response Surface */}
                     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] px-5 py-4 text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-relaxed prose prose-slate dark:prose-invert max-w-none prose-pre:bg-slate-900 prose-pre:text-slate-100 prose-table:text-xs sm:prose-table:text-sm">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{displayedText}</ReactMarkdown>
                     </div>
+
+                    {/* Grounding Sources, Timestamps & Google Search Suggestions */}
+                    {msg.grounding && <GroundingFooterView grounding={msg.grounding} />}
 
                     {/* Real Generated Artifact Downloads (shown ONLY when genuinely generated) */}
                     {(msg.artifact || msg.taskType === 'pdf_tools' || msg.taskType === 'image_creator') && (
@@ -917,8 +1027,29 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           )}
 
           {error && (
-            <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs sm:text-sm text-red-700 dark:text-red-300">
-              {error}
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/70 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+              <span className="flex-1 min-w-[200px]">{error.message}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {error.canRetry && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void onRetryLastRequest()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Retry
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onDismissError}
+                  aria-label="Dismiss error"
+                  className="p-1 rounded-md text-amber-700 dark:text-amber-300 hover:bg-amber-200/50 dark:hover:bg-amber-900/50"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
 

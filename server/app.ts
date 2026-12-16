@@ -4,17 +4,24 @@ import multer from 'multer';
 import { getFirebaseProjectInfo } from './firebaseAdmin.ts';
 import { classifyPrompt } from './classifier.ts';
 import {
+  ConcurrencyLimitError,
   checkAndConsumePublicQuota,
   checkDuplicateRequest,
+  getConcurrencyStats,
   getPublicUsageSummary,
+  withGeminiConcurrencySlot,
 } from './rateLimiter.ts';
 import { parseUploadedBuffer, type ParsedAttachment } from './fileParser.ts';
 import {
+  GeminiServiceError,
+  classifyGeminiError,
   generateImageWithMadhu,
   generateMadhuResponse,
+  getConfiguredGeminiModels,
   translateTextWithMadhu,
   type ChatTurn,
 } from './gemini.ts';
+import { fetchLiveCricketData, isCricketApiConfigured } from './services/cricketService.ts';
 
 function getClientIp(req: Request): string {
   const fwd = req.headers['x-forwarded-for'];
@@ -24,77 +31,142 @@ function getClientIp(req: Request): string {
   return req.ip || 'unknown';
 }
 
-function formatGeminiErrorMessage(err: unknown): { status: number; message: string; error: string } {
-  const rawMessage = err instanceof Error ? err.message : 'Unable to process your request.';
-  let cleanMessage = rawMessage;
-
-  if (rawMessage.trim().startsWith('{')) {
-    try {
-      const parsed = JSON.parse(rawMessage) as { error?: { message?: string } };
-      if (parsed?.error?.message) {
-        cleanMessage = parsed.error.message;
-      }
-    } catch {
-      // Keep original string if not valid JSON
-    }
-  }
-
-  if (rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('GEMINI_API_KEY is not configured')) {
-    return {
-      status: 500,
-      message: 'AI service configuration error',
-      error: 'Gemini API key is missing or invalid on the server. Please configure GEMINI_API_KEY in environment secrets.',
-    };
-  }
-  if (rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')) {
-    return {
-      status: 429,
-      message: 'AI rate limit reached',
-      error: 'The AI provider rate limit was temporarily reached. Please wait a few seconds and try again.',
-    };
-  }
-  if (
-    rawMessage.includes('503') ||
-    rawMessage.includes('UNAVAILABLE') ||
-    rawMessage.toLowerCase().includes('high demand')
-  ) {
+function formatGeminiErrorMessage(err: unknown): {
+  status: number;
+  message: string;
+  error: string;
+  retryable: boolean;
+  errorCode: string;
+  retryAfterSec?: number;
+} {
+  if (err instanceof ConcurrencyLimitError) {
     return {
       status: 503,
       message: 'AI service temporarily busy',
-      error: 'The AI model is experiencing temporary high demand. Please try again in a few seconds.',
+      error: err.message,
+      retryable: true,
+      errorCode: 'CONCURRENCY_BUSY',
+      retryAfterSec: err.retryAfterSec,
     };
   }
+
+  const rawMessage = err instanceof Error ? err.message : 'Unable to process your request.';
   if (
-    rawMessage.includes('HeadersTimeoutError') ||
-    rawMessage.includes('UND_ERR_HEADERS_TIMEOUT') ||
-    rawMessage.includes('ETIMEDOUT') ||
-    rawMessage.toLowerCase().includes('timed out')
+    rawMessage.includes('Unsupported file') ||
+    rawMessage.includes('exceeds') ||
+    rawMessage.includes('Invalid PDF')
   ) {
-    return {
-      status: 504,
-      message: 'AI request timed out',
-      error: 'The AI provider took too long to respond. Please try again.',
-    };
-  }
-  if (rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('403')) {
-    return {
-      status: 403,
-      message: 'AI permission denied',
-      error: 'The configured API key does not have permission for this model or request.',
-    };
-  }
-  if (rawMessage.includes('Unsupported file') || rawMessage.includes('exceeds') || rawMessage.includes('Invalid PDF')) {
     return {
       status: 400,
       message: 'Invalid file upload',
-      error: cleanMessage,
+      error: rawMessage,
+      retryable: false,
+      errorCode: 'INVALID_FILE',
     };
   }
+
+  const classified = classifyGeminiError(err);
+
+  if (classified.category === 'CONFIG_ERROR') {
+    return {
+      status: 500,
+      message: 'AI service configuration error',
+      error: 'AI service is temporarily unavailable due to a server configuration issue.',
+      retryable: false,
+      errorCode: 'CONFIG_ERROR',
+    };
+  }
+
+  if (classified.category === 'RATE_LIMIT_429') {
+    const retryAfterSec = err instanceof GeminiServiceError ? err.retryAfterSec ?? 5 : 5;
+    return {
+      status: 429,
+      message: 'AI rate limit reached',
+      error: classified.cleanMessage,
+      retryable: true,
+      errorCode: 'RATE_LIMIT_429',
+      retryAfterSec,
+    };
+  }
+
+  if (
+    classified.category === 'UNAVAILABLE_503' ||
+    classified.category === 'INTERNAL_500' ||
+    classified.category === 'NETWORK'
+  ) {
+    const retryAfterSec = err instanceof GeminiServiceError ? err.retryAfterSec ?? 3 : 3;
+    return {
+      status: 503,
+      message: 'AI service temporarily busy',
+      error: classified.cleanMessage,
+      retryable: true,
+      errorCode: classified.category,
+      retryAfterSec,
+    };
+  }
+
+  if (classified.category === 'TIMEOUT') {
+    return {
+      status: 504,
+      message: 'AI request timed out',
+      error: classified.cleanMessage,
+      retryable: true,
+      errorCode: 'TIMEOUT',
+      retryAfterSec: 3,
+    };
+  }
+
+  if (classified.category === 'PERMISSION_ERROR') {
+    return {
+      status: 403,
+      message: 'AI permission denied',
+      error: classified.cleanMessage,
+      retryable: false,
+      errorCode: 'PERMISSION_ERROR',
+    };
+  }
+
+  if (classified.category === 'INVALID_REQUEST') {
+    return {
+      status: 400,
+      message: 'Invalid AI request',
+      error: classified.cleanMessage,
+      retryable: false,
+      errorCode: 'INVALID_REQUEST',
+    };
+  }
+
+  if (classified.category === 'MODEL_NOT_FOUND') {
+    return {
+      status: 502,
+      message: 'AI model unavailable',
+      error: 'The selected AI model is currently unavailable. Please try again later.',
+      retryable: false,
+      errorCode: 'MODEL_NOT_FOUND',
+    };
+  }
+
   return {
     status: 500,
     message: 'Unable to process your request',
-    error: cleanMessage,
+    error: 'Something went wrong while generating your response. Please try again.',
+    retryable: true,
+    errorCode: 'UNKNOWN',
   };
+}
+
+function sendFormattedError(res: Response, formatted: ReturnType<typeof formatGeminiErrorMessage>): void {
+  if (formatted.retryAfterSec) {
+    res.setHeader('Retry-After', String(formatted.retryAfterSec));
+  }
+  res.status(formatted.status).json({
+    success: false,
+    message: formatted.message,
+    error: formatted.error,
+    retryable: formatted.retryable,
+    errorCode: formatted.errorCode,
+    ...(formatted.retryAfterSec ? { retryAfterSec: formatted.retryAfterSec } : {}),
+  });
 }
 
 function asyncHandler(
@@ -135,6 +207,7 @@ export function createApiApp(): express.Express {
 
   app.get('/api/health', (_req, res) => {
     const firebaseInfo = getFirebaseProjectInfo();
+    const models = getConfiguredGeminiModels();
     res.json({
       success: true,
       message: 'Service healthy',
@@ -143,6 +216,14 @@ export function createApiApp(): express.Express {
         service: 'madhu-assistant',
         accessMode: 'public',
         geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+        models,
+        concurrency: getConcurrencyStats(),
+        liveCapabilities: {
+          googleSearchGrounding: Boolean(process.env.GEMINI_API_KEY),
+          liveWeather: 'open-meteo',
+          liveCurrency: 'exchange-rate-api+frankfurter',
+          liveCricketApiConfigured: isCricketApiConfigured(),
+        },
         firebaseProjectId: firebaseInfo.projectId,
         maxFileSizeMb: 10,
       },
@@ -158,6 +239,31 @@ export function createApiApp(): express.Express {
       data: summary,
     });
   });
+
+  app.get(
+    '/api/live/cricket',
+    asyncHandler(async (req, res) => {
+      const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 200) : 'India cricket score';
+      const matchId = typeof req.query.matchId === 'string' ? req.query.matchId.slice(0, 80) : undefined;
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+
+      const cricket = await fetchLiveCricketData({
+        prompt: q,
+        matchId,
+        forceRefresh: force,
+      });
+
+      res.json({
+        success: true,
+        message: cricket.configured ? 'Live cricket feed checked' : 'CRICKET_API_KEY not configured',
+        data: {
+          configured: cricket.configured,
+          card: cricket.card,
+          error: cricket.error,
+        },
+      });
+    })
+  );
 
   app.post(
     '/api/chat',
@@ -177,6 +283,8 @@ export function createApiApp(): express.Express {
             success: false,
             message: 'Missing prompt or attachment',
             error: 'Please enter a message or attach a file.',
+            retryable: false,
+            errorCode: 'MISSING_INPUT',
           });
           return;
         }
@@ -185,15 +293,21 @@ export function createApiApp(): express.Express {
             success: false,
             message: 'Prompt too long',
             error: 'Prompt exceeds maximum allowed length (24,000 characters).',
+            retryable: false,
+            errorCode: 'PROMPT_TOO_LONG',
           });
           return;
         }
 
         if (actionType === 'normal' && checkDuplicateRequest(ip, `${requestedMode}:${prompt.slice(0, 200)}`)) {
+          res.setHeader('Retry-After', '2');
           res.status(429).json({
             success: false,
             message: 'Duplicate request blocked',
-            error: 'Duplicate request detected. Please wait a moment.',
+            error: 'Duplicate request detected. Please wait a moment before sending again.',
+            retryable: true,
+            errorCode: 'DUPLICATE_REQUEST',
+            retryAfterSec: 2,
           });
           return;
         }
@@ -207,6 +321,9 @@ export function createApiApp(): express.Express {
             success: false,
             message: 'Usage limit reached',
             error: quota.reason || 'Rate limit exceeded.',
+            retryable: true,
+            errorCode: 'PUBLIC_QUOTA_EXCEEDED',
+            ...(quota.retryAfterSec ? { retryAfterSec: quota.retryAfterSec } : {}),
           });
           return;
         }
@@ -254,14 +371,16 @@ export function createApiApp(): express.Express {
           requestedMode
         );
 
-        const result = await generateMadhuResponse({
-          prompt: prompt || 'Please analyze the attached file and summarize key insights.',
-          history,
-          attachments: parsedAttachments,
-          classification,
-          preferredLanguage,
-          actionType,
-        });
+        const result = await withGeminiConcurrencySlot(() =>
+          generateMadhuResponse({
+            prompt: prompt || 'Please analyze the attached file and summarize key insights.',
+            history,
+            attachments: parsedAttachments,
+            classification,
+            preferredLanguage,
+            actionType,
+          })
+        );
 
         res.json({
           success: true,
@@ -284,12 +403,7 @@ export function createApiApp(): express.Express {
           },
         });
       } catch (err) {
-        const formatted = formatGeminiErrorMessage(err);
-        res.status(formatted.status).json({
-          success: false,
-          message: formatted.message,
-          error: formatted.error,
-        });
+        sendFormattedError(res, formatGeminiErrorMessage(err));
       }
     })
   );
@@ -305,11 +419,20 @@ export function createApiApp(): express.Express {
           tone?: 'formal' | 'conversational' | 'professional';
         };
 
-        if (!text || typeof text !== 'string' || !text.trim() || !targetLanguage || typeof targetLanguage !== 'string' || !targetLanguage.trim()) {
+        if (
+          !text ||
+          typeof text !== 'string' ||
+          !text.trim() ||
+          !targetLanguage ||
+          typeof targetLanguage !== 'string' ||
+          !targetLanguage.trim()
+        ) {
           res.status(400).json({
             success: false,
             message: 'Invalid translation request',
             error: 'Both text and targetLanguage are required.',
+            retryable: false,
+            errorCode: 'INVALID_REQUEST',
           });
           return;
         }
@@ -323,28 +446,28 @@ export function createApiApp(): express.Express {
             success: false,
             message: 'Usage limit reached',
             error: quota.reason || 'Rate limit exceeded.',
+            retryable: true,
+            errorCode: 'PUBLIC_QUOTA_EXCEEDED',
+            ...(quota.retryAfterSec ? { retryAfterSec: quota.retryAfterSec } : {}),
           });
           return;
         }
 
-        const translated = await translateTextWithMadhu({
-          text: text.slice(0, 20000),
-          targetLanguage: targetLanguage.slice(0, 40),
-          tone,
-        });
+        const { translated, modelMeta } = await withGeminiConcurrencySlot(() =>
+          translateTextWithMadhu({
+            text: text.slice(0, 20000),
+            targetLanguage: targetLanguage.slice(0, 40),
+            tone,
+          })
+        );
 
         res.json({
           success: true,
           message: 'Translation completed successfully',
-          data: { translated, usage: quota },
+          data: { translated, modelMeta, usage: quota },
         });
       } catch (err) {
-        const formatted = formatGeminiErrorMessage(err);
-        res.status(formatted.status).json({
-          success: false,
-          message: formatted.message,
-          error: formatted.error,
-        });
+        sendFormattedError(res, formatGeminiErrorMessage(err));
       }
     })
   );
@@ -360,6 +483,8 @@ export function createApiApp(): express.Express {
             success: false,
             message: 'Missing file',
             error: 'No file uploaded.',
+            retryable: false,
+            errorCode: 'MISSING_INPUT',
           });
           return;
         }
@@ -373,6 +498,9 @@ export function createApiApp(): express.Express {
             success: false,
             message: 'Usage limit reached',
             error: quota.reason || 'Rate limit exceeded.',
+            retryable: true,
+            errorCode: 'PUBLIC_QUOTA_EXCEEDED',
+            ...(quota.retryAfterSec ? { retryAfterSec: quota.retryAfterSec } : {}),
           });
           return;
         }
@@ -389,12 +517,14 @@ export function createApiApp(): express.Express {
             : 'Analyze this file completely. Provide a clear executive summary, key metrics or tables if applicable, and actionable takeaways.';
 
         const classification = classifyPrompt(prompt, true, parsed.extension, 'file_analyzer');
-        const result = await generateMadhuResponse({
-          prompt,
-          history: [],
-          attachments: [parsed],
-          classification,
-        });
+        const result = await withGeminiConcurrencySlot(() =>
+          generateMadhuResponse({
+            prompt,
+            history: [],
+            attachments: [parsed],
+            classification,
+          })
+        );
 
         res.json({
           success: true,
@@ -408,16 +538,12 @@ export function createApiApp(): express.Express {
               extractedPreview: parsed.extractedText?.slice(0, 2000) ?? '',
             },
             analysis: result.replyMarkdown,
+            modelMeta: result.modelMeta,
             usage: quota,
           },
         });
       } catch (err) {
-        const formatted = formatGeminiErrorMessage(err);
-        res.status(formatted.status).json({
-          success: false,
-          message: formatted.message,
-          error: formatted.error,
-        });
+        sendFormattedError(res, formatGeminiErrorMessage(err));
       }
     })
   );
@@ -433,6 +559,8 @@ export function createApiApp(): express.Express {
             success: false,
             message: 'Invalid image prompt',
             error: 'Please describe the image you want to create.',
+            retryable: false,
+            errorCode: 'INVALID_REQUEST',
           });
           return;
         }
@@ -446,26 +574,26 @@ export function createApiApp(): express.Express {
             success: false,
             message: 'Usage limit reached',
             error: quota.reason || 'Rate limit exceeded.',
+            retryable: true,
+            errorCode: 'PUBLIC_QUOTA_EXCEEDED',
+            ...(quota.retryAfterSec ? { retryAfterSec: quota.retryAfterSec } : {}),
           });
           return;
         }
 
-        const imgResult = await generateImageWithMadhu({
-          prompt: prompt.trim().slice(0, 2000),
-          aspectRatio,
-        });
+        const imgResult = await withGeminiConcurrencySlot(() =>
+          generateImageWithMadhu({
+            prompt: prompt.trim().slice(0, 2000),
+            aspectRatio,
+          })
+        );
         res.json({
           success: true,
           message: imgResult.message,
           data: { ...imgResult, usage: quota },
         });
       } catch (err) {
-        const formatted = formatGeminiErrorMessage(err);
-        res.status(formatted.status).json({
-          success: false,
-          message: formatted.message,
-          error: formatted.error,
-        });
+        sendFormattedError(res, formatGeminiErrorMessage(err));
       }
     })
   );
@@ -475,6 +603,8 @@ export function createApiApp(): express.Express {
       success: false,
       message: 'API endpoint not found',
       error: `No API handler matches ${req.method} ${req.originalUrl}`,
+      retryable: false,
+      errorCode: 'NOT_FOUND',
     });
   });
 
@@ -490,6 +620,8 @@ export function createApiApp(): express.Express {
         success: false,
         message: 'File upload rejected',
         error: msg,
+        retryable: false,
+        errorCode: 'UPLOAD_ERROR',
       });
       return;
     }
@@ -499,16 +631,13 @@ export function createApiApp(): express.Express {
         success: false,
         message: 'Invalid JSON request body',
         error: 'Malformed JSON payload sent to API.',
+        retryable: false,
+        errorCode: 'INVALID_JSON',
       });
       return;
     }
 
-    const message = err instanceof Error ? err.message : 'Unexpected server error';
-    res.status(500).json({
-      success: false,
-      message: 'Unable to process your request',
-      error: message,
-    });
+    sendFormattedError(res, formatGeminiErrorMessage(err));
   });
 
   return app;
