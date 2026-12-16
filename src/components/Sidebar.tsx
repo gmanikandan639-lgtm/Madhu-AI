@@ -16,9 +16,8 @@ import {
   X,
   Pencil,
   Check,
-  User as UserIcon,
 } from 'lucide-react';
-import type { ChatSessionRecord } from '../services/firestoreService';
+import type { ChatSessionRecord } from '../services/workspaceStore';
 
 export type WorkspaceSection =
   | 'chat'
@@ -28,7 +27,6 @@ export type WorkspaceSection =
   | 'pdf_tools'
   | 'image_creator'
   | 'saved_files'
-  | 'profile'
   | 'settings'
   | 'admin';
 
@@ -41,7 +39,6 @@ interface SidebarProps {
   onSelectChat: (chatId: string) => void;
   onRenameChat: (chatId: string, newTitle: string) => Promise<void> | void;
   onDeleteChat: (chatId: string) => void;
-  isAdmin: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -57,7 +54,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectChat,
   onRenameChat,
   onDeleteChat,
-  isAdmin,
   mobileOpen,
   onCloseMobile,
 }) => {
@@ -77,17 +73,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'reports', label: 'Reports', icon: <FileText className="w-4 h-4 shrink-0" /> },
     { id: 'pdf_tools', label: 'PDF Tools', icon: <FileEdit className="w-4 h-4 shrink-0" /> },
     { id: 'image_creator', label: 'Image Creator', icon: <ImageIcon className="w-4 h-4 shrink-0" /> },
-    { id: 'profile', label: 'My Profile', icon: <UserIcon className="w-4 h-4 shrink-0" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4 shrink-0" /> },
+    { id: 'admin', label: 'Admin Console', icon: <ShieldCheck className="w-4 h-4 shrink-0" /> },
   ];
-
-  if (isAdmin) {
-    navItems.push({
-      id: 'admin',
-      label: 'Admin Panel',
-      icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
-    });
-  }
 
   const commitRename = async (chatId: string) => {
     const trimmed = editingTitle.trim();
@@ -98,7 +86,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const sidebarContent = (
     <aside className="w-[264px] h-full flex flex-col bg-slate-100/90 dark:bg-[#0B1020] border-r border-slate-200 dark:border-slate-800/80 select-none">
-      {/* Brand Row */}
       <div className="px-4 py-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800/80">
         <button
           type="button"
@@ -126,7 +113,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               MADHU
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              Super Intelligent Assistant
+              Admin AI Workspace
             </div>
           </div>
         </button>
@@ -140,7 +127,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      {/* Primary New Chat Action */}
       <div className="p-3">
         <button
           type="button"
@@ -155,7 +141,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      {/* Tools Navigation */}
       <nav className="px-3 pb-3 space-y-0.5 border-b border-slate-200 dark:border-slate-800/80">
         {navItems.map((item) => {
           const isActive = activeSection === item.id;
@@ -180,7 +165,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </nav>
 
-      {/* Recent Chats Section */}
       <div className="flex-1 flex flex-col min-h-0 px-3 pt-3">
         <div className="flex items-center justify-between px-1 mb-2">
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">

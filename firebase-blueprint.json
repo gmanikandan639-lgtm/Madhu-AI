@@ -1,132 +1,14 @@
 {
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Authenticated user account, profile details, preferences, role, and account status.",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "fullName": { "type": "string", "maxLength": 120 },
-        "email": { "type": "string", "maxLength": 200 },
-        "mobileNumber": { "type": "string", "maxLength": 30 },
-        "photoURL": { "type": "string", "maxLength": 8000 },
-        "provider": { "type": "string", "maxLength": 40 },
-        "role": { "type": "string", "enum": ["user", "admin"] },
-        "accountStatus": { "type": "string", "enum": ["active", "deactivated"] },
-        "emailVerified": { "type": "boolean" },
-        "preferredLanguage": { "type": "string", "maxLength": 40 },
-        "theme": { "type": "string", "enum": ["dark", "light"] },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "lastLogin": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": [
-        "uid",
-        "fullName",
-        "email",
-        "provider",
-        "role",
-        "accountStatus",
-        "emailVerified",
-        "preferredLanguage",
-        "theme",
-        "createdAt",
-        "lastLogin",
-        "updatedAt"
-      ]
-    },
-    "UserPrivateInfo": {
-      "title": "UserPrivateInfo",
-      "description": "Private daily and cumulative usage statistics for an authenticated user.",
-      "type": "object",
-      "properties": {
-        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "email": { "type": "string", "maxLength": 200 },
-        "dailyRequests": { "type": "number" },
-        "lastResetDate": { "type": "string", "maxLength": 20 },
-        "totalRequests": { "type": "number" },
-        "totalFilesProcessed": { "type": "number" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["uid", "email", "dailyRequests", "lastResetDate", "totalRequests", "totalFilesProcessed", "updatedAt"]
-    },
-    "ChatSession": {
-      "title": "ChatSession",
-      "description": "A private conversation session stored under users/{userId}/chats/{chatId}.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "title": { "type": "string", "maxLength": 160 },
-        "category": { "type": "string", "maxLength": 40 },
-        "isSaved": { "type": "boolean" },
-        "messageCount": { "type": "number" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "userId", "title", "category", "isSaved", "messageCount", "createdAt", "updatedAt"]
-    },
-    "ChatMessage": {
-      "title": "ChatMessage",
-      "description": "An individual message inside a user's private chat session.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "chatId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "role": { "type": "string", "enum": ["user", "assistant"] },
-        "content": { "type": "string", "maxLength": 60000 },
-        "taskType": { "type": "string", "maxLength": 40 },
-        "taskLabel": { "type": "string", "maxLength": 80 },
-        "feedback": { "type": "string", "enum": ["none", "up", "down"] },
-        "artifactType": { "type": "string", "enum": ["none", "docx", "xlsx", "pptx", "pdf", "txt", "image"] },
-        "artifactName": { "type": "string", "maxLength": 160 },
-        "artifactData": { "type": "string", "maxLength": 120000 },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "chatId", "userId", "role", "content", "taskType", "taskLabel", "feedback", "artifactType", "createdAt"]
-    },
-    "UserDocument": {
-      "title": "UserDocument",
-      "description": "Private generated or edited document owned by userId under users/{userId}/documents/{documentId}.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "name": { "type": "string", "maxLength": 160 },
-        "fileType": { "type": "string", "enum": ["docx", "xlsx", "pptx", "pdf", "txt", "csv", "image"] },
-        "source": { "type": "string", "enum": ["generated", "uploaded", "pdf_edited"] },
-        "summary": { "type": "string", "maxLength": 2000 },
-        "sizeBytes": { "type": "number" },
-        "payloadJson": { "type": "string", "maxLength": 150000 },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "userId", "name", "fileType", "source", "summary", "sizeBytes", "createdAt"]
-    },
-    "MessageFeedback": {
-      "title": "MessageFeedback",
-      "description": "User rating feedback on assistant messages.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "chatId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "messageId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "rating": { "type": "string", "enum": ["up", "down"] },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "userId", "chatId", "messageId", "rating", "createdAt"]
-    },
     "AppConfig": {
       "title": "AppConfig",
-      "description": "Admin-controlled application limits and verification policies.",
+      "description": "Administrator-controlled application limits and configuration.",
       "type": "object",
       "properties": {
         "dailyFreeLimit": { "type": "number" },
         "maxFileSizeMb": { "type": "number" },
         "allowImageGen": { "type": "boolean" },
         "maintenanceMode": { "type": "boolean" },
-        "requireEmailVerification": { "type": "boolean" },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -135,55 +17,54 @@
         "maxFileSizeMb",
         "allowImageGen",
         "maintenanceMode",
-        "requireEmailVerification",
         "updatedBy",
         "updatedAt"
       ]
     },
-    "AdminRecord": {
-      "title": "AdminRecord",
-      "description": "Elevated administrator account reference.",
+    "AdminWorkspaceChat": {
+      "title": "AdminWorkspaceChat",
+      "description": "Server-managed chat session record for the admin workspace.",
       "type": "object",
       "properties": {
-        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "email": { "type": "string", "maxLength": 200 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 40 },
+        "isSaved": { "type": "boolean" },
+        "messageCount": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
       },
-      "required": ["uid", "email", "createdAt"]
+      "required": ["id", "title", "category", "isSaved", "messageCount", "createdAtMs", "updatedAtMs"]
+    },
+    "AdminWorkspaceDocument": {
+      "title": "AdminWorkspaceDocument",
+      "description": "Server-managed generated or edited document metadata for the admin workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 160 },
+        "fileType": { "type": "string", "enum": ["docx", "xlsx", "pptx", "pdf", "txt", "csv", "image"] },
+        "source": { "type": "string", "enum": ["generated", "uploaded", "pdf_edited"] },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "sizeBytes": { "type": "number" },
+        "payloadJson": { "type": "string", "maxLength": 150000 },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "name", "fileType", "source", "summary", "sizeBytes", "createdAtMs"]
     }
   },
   "firestore": {
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User profile document owned by userId."
-    },
-    "/users/{userId}/private/{docId}": {
-      "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "Private usage quota info for userId."
-    },
-    "/users/{userId}/chats/{chatId}": {
-      "schema": { "$ref": "#/entities/ChatSession" },
-      "description": "Private chat sessions owned by userId."
-    },
-    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
-      "schema": { "$ref": "#/entities/ChatMessage" },
-      "description": "Messages inside a user's private chat session."
-    },
-    "/users/{userId}/documents/{documentId}": {
-      "schema": { "$ref": "#/entities/UserDocument" },
-      "description": "Private generated or edited documents owned by userId."
-    },
-    "/users/{userId}/feedback/{feedbackId}": {
-      "schema": { "$ref": "#/entities/MessageFeedback" },
-      "description": "Private feedback records owned by userId."
-    },
     "/appConfig/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },
-      "description": "Global application settings controlled by admins."
+      "description": "Global application settings and admin setup state managed via Firebase Admin SDK."
     },
-    "/admins/{userId}": {
-      "schema": { "$ref": "#/entities/AdminRecord" },
-      "description": "Admin role assignment records."
+    "/adminWorkspace/chats/items/{chatId}": {
+      "schema": { "$ref": "#/entities/AdminWorkspaceChat" },
+      "description": "Admin workspace chat sessions managed via Firebase Admin SDK."
+    },
+    "/adminWorkspace/documents/items/{documentId}": {
+      "schema": { "$ref": "#/entities/AdminWorkspaceDocument" },
+      "description": "Admin workspace saved documents managed via Firebase Admin SDK."
     }
   }
 }

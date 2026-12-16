@@ -1,6 +1,6 @@
 import React from 'react';
 import { Download, Trash2, FileText } from 'lucide-react';
-import type { SavedFileRecord } from '../services/firestoreService';
+import type { SavedFileRecord } from '../services/workspaceStore';
 import {
   downloadDocx,
   downloadPptx,
@@ -39,7 +39,7 @@ export const SavedFilesView: React.FC<SavedFilesViewProps> = ({ files, onDeleteF
             Saved Documents &amp; File History
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Strictly private to your account. Re-download generated Word, Excel, PowerPoint, and PDF records anytime.
+            Admin workspace archive. Re-download generated Word, Excel, PowerPoint, and PDF records anytime.
           </p>
         </div>
 

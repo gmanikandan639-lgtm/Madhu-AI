@@ -8,15 +8,28 @@ import {
 import type { MadhuTaskType, TaskClassification } from './classifier.ts';
 import type { ParsedAttachment } from './fileParser.ts';
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    timeout: 18000,
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedAiKey: string | undefined;
+
+function getAiClient(): GoogleGenAI {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured on the server.');
+  }
+  if (!cachedAiClient || cachedAiKey !== apiKey) {
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        timeout: 18000,
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+    cachedAiKey = apiKey;
+  }
+  return cachedAiClient;
+}
 
 export interface ChatTurn {
   role: 'user' | 'assistant';
@@ -174,6 +187,7 @@ async function generateTextResilient(
   request: Omit<GenerateContentParameters, 'model'>,
   primaryModel = 'gemini-4-hydrogen'
 ): Promise<GenerateContentResponse> {
+  const ai = getAiClient();
   const startedAt = Date.now();
   try {
     return await ai.models.generateContent({
@@ -583,6 +597,7 @@ export async function generateImageWithMadhu(params: {
   const ratio = allowedRatios.has(params.aspectRatio || '') ? params.aspectRatio! : '1:1';
 
   try {
+    const ai = getAiClient();
     const response = await withGeminiRetry(() =>
       ai.models.generateContent({
         model: 'gemini-3.1-flash-lite-image',

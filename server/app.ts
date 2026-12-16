@@ -1,20 +1,26 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
-import {
-  verifyFirebaseBearer,
-  requireVerifiedIfPolicyEnabled,
-  requireAdmin,
-  type RequestWithAuth,
-} from './authMiddleware.ts';
+import { requireAdminAuth, type RequestWithAdminAuth } from './authMiddleware.ts';
 import { adminStore } from './adminStore.ts';
 import {
-  checkFirestoreUserAccess,
-  claimInitialAdminInFirestore,
+  deleteAdminChatFirestore,
+  deleteAdminDocumentFirestore,
+  getAdminPassphraseHashFromFirestore,
   getAdminSdkDiagnostics,
-  listUsersFromFirestoreAdmin,
+  getSettingsFromFirestoreAdmin,
+  listAdminChatMessagesFirestore,
+  listAdminChatsFirestore,
+  listAdminDocumentsFirestore,
+  saveAdminChatMessageFirestore,
+  saveAdminDocumentFirestore,
+  saveAdminPasscodeHashToFirestore,
   saveSettingsToFirestoreAdmin,
-  setUserStatusInFirestoreAdmin,
+  updateAdminMessageFeedbackFirestore,
+  upsertAdminChatFirestore,
+  type WorkspaceChatRecord,
+  type WorkspaceFileRecord,
+  type WorkspaceMessageRecord,
 } from './firebaseAdmin.ts';
 import { classifyPrompt } from './classifier.ts';
 import {
@@ -115,191 +121,214 @@ function formatGeminiErrorMessage(err: unknown): { status: number; message: stri
   };
 }
 
+function asyncHandler(
+  fn: (req: RequestWithAdminAuth, res: Response, next: NextFunction) => Promise<void> | void
+) {
+  return (req: RequestWithAdminAuth, res: Response, next: NextFunction): void => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
+function isSafeId(val: unknown): val is string {
+  return typeof val === 'string' && /^[a-zA-Z0-9_\-]{1,128}$/.test(val);
+}
+
 export function createApiApp(): express.Express {
   const app = express();
 
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '4mb' }));
+  const jsonParser = express.json({ limit: '4mb' });
+  app.use((req, res, next) => {
+    if (req.body !== undefined && typeof req.body === 'object' && !(req as { _body?: boolean })._body) {
+      (req as { _body?: boolean })._body = true;
+      next();
+      return;
+    }
+    jsonParser(req, res, next);
+  });
 
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: {
-      fileSize: 10 * 1024 * 1024, // 10 MB per file
+      fileSize: 10 * 1024 * 1024,
       files: 3,
     },
   });
 
-  app.get('/api/health', (_req, res) => {
-    const settings = adminStore.getSettings();
-    const firebaseDiag = getAdminSdkDiagnostics();
-    res.json({
-      success: true,
-      message: 'Service healthy',
-      data: {
-        ok: true,
-        service: 'madhu-assistant',
-        geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-        requireEmailVerification: settings.requireEmailVerification,
-        firebaseProjectId: firebaseDiag.projectId,
-        firebaseDatabaseId: firebaseDiag.databaseId,
-        adminSdkConfigured: firebaseDiag.adminSdkConfigured,
-      },
-    });
-  });
+  const adminLoginFailures = new Map<string, { count: number; resetAt: number }>();
 
-  app.post('/api/auth/session', verifyFirebaseBearer, async (req: RequestWithAuth, res) => {
-    const authUser = req.authUser!;
-    const body = (req.body || {}) as {
-      fullName?: string;
-      mobileNumber?: string;
-      photoURL?: string;
-    };
-    const userRecord = adminStore.syncUserSession({
-      uid: authUser.uid,
-      email: authUser.email,
-      emailVerified: authUser.emailVerified,
-      provider: authUser.provider,
-      fullName: typeof body.fullName === 'string' ? body.fullName : undefined,
-      mobileNumber: typeof body.mobileNumber === 'string' ? body.mobileNumber : undefined,
-      photoURL: typeof body.photoURL === 'string' ? body.photoURL : undefined,
-    });
-    const fsAccess = await checkFirestoreUserAccess(authUser.uid);
-    const setupStatus = adminStore.isSetupAvailable();
-    if (fsAccess?.adminClaimed) {
-      adminStore.markClaimedExternally();
-      setupStatus.adminClaimed = true;
-    }
-    res.json({
-      success: true,
-      message: 'Session synchronized',
-      data: {
-        user: userRecord,
-        isAdmin: authUser.isAdmin,
-        settings: adminStore.getSettings(),
-        setupStatus,
-      },
-    });
-  });
+  app.get(
+    '/api/health',
+    asyncHandler(async (_req, res) => {
+      const firebaseDiag = getAdminSdkDiagnostics();
+      const remoteHash = await getAdminPassphraseHashFromFirestore();
+      const authStatus = adminStore.getAuthStatus(remoteHash);
+      const remoteSettings = await getSettingsFromFirestoreAdmin();
+      const settings = adminStore.hydrateSettings(remoteSettings);
 
-  app.get('/api/auth/me', verifyFirebaseBearer, async (req: RequestWithAuth, res) => {
-    const authUser = req.authUser!;
-    let userRecord = adminStore.getUser(authUser.uid);
-    if (!userRecord) {
-      userRecord = adminStore.syncUserSession({
-        uid: authUser.uid,
-        email: authUser.email,
-        emailVerified: authUser.emailVerified,
-        provider: authUser.provider,
+      res.json({
+        success: true,
+        message: 'Service healthy',
+        data: {
+          ok: true,
+          service: 'madhu-assistant',
+          accessMode: 'admin-only',
+          geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+          firebaseProjectId: firebaseDiag.projectId,
+          firebaseDatabaseId: firebaseDiag.databaseId,
+          adminSdkConfigured: firebaseDiag.adminSdkConfigured,
+          adminAuthStatus: authStatus,
+          maintenanceMode: settings.maintenanceMode,
+          ...(firebaseDiag.initError ? { adminSdkError: firebaseDiag.initError } : {}),
+          ...(firebaseDiag.databaseWarning ? { databaseWarning: firebaseDiag.databaseWarning } : {}),
+        },
       });
-    }
-    const fsAccess = await checkFirestoreUserAccess(authUser.uid);
-    const setupStatus = adminStore.isSetupAvailable();
-    if (fsAccess?.adminClaimed) {
-      adminStore.markClaimedExternally();
-      setupStatus.adminClaimed = true;
-    }
-    res.json({
-      success: true,
-      message: 'User session verified',
-      data: {
-        user: userRecord,
-        isAdmin: authUser.isAdmin,
-        settings: adminStore.getSettings(),
-        setupStatus,
-      },
-    });
-  });
+    })
+  );
 
-  const adminSetupFailures = new Map<string, { count: number; resetAt: number }>();
-
-  app.post('/api/admin/setup', verifyFirebaseBearer, async (req: RequestWithAuth, res) => {
-    const authUser = req.authUser!;
-    const attemptKey = `${authUser.uid}:${getClientIp(req)}`;
-    const now = Date.now();
-    const record = adminSetupFailures.get(attemptKey);
-    if (record && now < record.resetAt && record.count >= 5) {
-      res.status(429).json({
-        success: false,
-        message: 'Too many setup attempts',
-        error: 'Too many failed administrator setup attempts. Please try again in 15 minutes.',
-      });
-      return;
-    }
-
-    const { setupKey } = (req.body || {}) as { setupKey?: string };
-    if (!setupKey || typeof setupKey !== 'string') {
-      res.status(400).json({
-        success: false,
-        message: 'Setup key required',
-        error: 'Please enter the administrator setup key.',
-      });
-      return;
-    }
-
-    const fsAccess = await checkFirestoreUserAccess(authUser.uid);
-    if (fsAccess?.adminClaimed) {
-      adminStore.markClaimedExternally();
-      res.status(403).json({
-        success: false,
-        message: 'Administrator setup rejected',
-        error: 'Initial administrator setup has already been completed and locked.',
-      });
-      return;
-    }
-
-    const result = adminStore.claimInitialAdmin({
-      uid: authUser.uid,
-      email: authUser.email,
-      emailVerified: authUser.emailVerified,
-      setupKey,
-    });
-
-    if (!result.ok) {
-      if (result.status !== 503) {
-        const nextCount = record && now < record.resetAt ? record.count + 1 : 1;
-        adminSetupFailures.set(attemptKey, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
+  app.post(
+    '/api/admin/login',
+    asyncHandler(async (req, res) => {
+      const ip = getClientIp(req);
+      const now = Date.now();
+      const attempt = adminLoginFailures.get(ip);
+      if (attempt && now < attempt.resetAt && attempt.count >= 5) {
+        res.status(429).json({
+          success: false,
+          message: 'Too many login attempts',
+          error: 'Too many failed administrator sign-in attempts. Please wait 15 minutes and try again.',
+        });
+        return;
       }
-      res.status(result.status || 403).json({
-        success: false,
-        message: 'Administrator setup rejected',
-        error: result.error || 'Unable to claim administrator access.',
+
+      const { passcode } = (req.body || {}) as { passcode?: string };
+      if (!passcode || typeof passcode !== 'string') {
+        res.status(400).json({
+          success: false,
+          message: 'Access key required',
+          error: 'Please enter the administrator access key.',
+        });
+        return;
+      }
+
+      const remoteHash = adminStore.isEnvKeyConfigured()
+        ? null
+        : await getAdminPassphraseHashFromFirestore();
+      const check = adminStore.verifyAdminPasscode(passcode, remoteHash);
+      if (!check.ok) {
+        const nextCount = attempt && now < attempt.resetAt ? attempt.count + 1 : 1;
+        adminLoginFailures.set(ip, { count: nextCount, resetAt: now + 15 * 60 * 1000 });
+        res.status(check.status || 403).json({
+          success: false,
+          message: 'Access denied',
+          error: check.error || 'Invalid administrator access key.',
+        });
+        return;
+      }
+
+      adminLoginFailures.delete(ip);
+      const remoteSettings = await getSettingsFromFirestoreAdmin();
+      const settings = adminStore.hydrateSettings(remoteSettings);
+      const { token, expiresAt } = adminStore.issueAdminToken();
+      const usage = getUsageSummary(ip, 'admin');
+      const firebaseDiag = getAdminSdkDiagnostics();
+
+      res.json({
+        success: true,
+        message: 'Administrator access verified',
+        data: {
+          token,
+          expiresAt,
+          role: 'admin',
+          settings,
+          usage,
+          adminSdkConfigured: firebaseDiag.adminSdkConfigured,
+        },
       });
-      return;
-    }
+    })
+  );
 
-    const localUser = adminStore.getUser(authUser.uid);
-    const fsResult = await claimInitialAdminInFirestore({
-      uid: authUser.uid,
-      email: authUser.email,
-      fullName: localUser?.fullName,
-    });
+  app.post(
+    '/api/admin/setup-passcode',
+    asyncHandler(async (req, res) => {
+      const ip = getClientIp(req);
+      const { passcode } = (req.body || {}) as { passcode?: string };
+      if (!passcode || typeof passcode !== 'string') {
+        res.status(400).json({
+          success: false,
+          message: 'Passcode required',
+          error: 'Please choose an administrator passcode (minimum 8 characters).',
+        });
+        return;
+      }
 
-    if (fsResult && !fsResult.ok) {
-      adminStore.rollbackAdminClaim(authUser.uid);
-      adminStore.markClaimedExternally();
-      res.status(403).json({
-        success: false,
-        message: 'Administrator setup rejected',
-        error: fsResult.error || 'Initial administrator has already been claimed.',
+      const remoteHash = await getAdminPassphraseHashFromFirestore();
+      const claim = adminStore.claimInitialPasscode(passcode, remoteHash);
+      if (!claim.ok || !claim.hash) {
+        res.status(claim.status || 403).json({
+          success: false,
+          message: 'Setup rejected',
+          error: claim.error || 'Unable to configure administrator passcode.',
+        });
+        return;
+      }
+
+      const persisted = await saveAdminPasscodeHashToFirestore(claim.hash);
+      if (persisted && !persisted.ok) {
+        adminStore.rollbackPasscodeClaim();
+        res.status(403).json({
+          success: false,
+          message: 'Setup rejected',
+          error: persisted.error || 'Initial administrator passcode is already locked.',
+        });
+        return;
+      }
+
+      const remoteSettings = await getSettingsFromFirestoreAdmin();
+      const settings = adminStore.hydrateSettings(remoteSettings);
+      const { token, expiresAt } = adminStore.issueAdminToken();
+      const usage = getUsageSummary(ip, 'admin');
+      const firebaseDiag = getAdminSdkDiagnostics();
+
+      res.json({
+        success: true,
+        message: 'Initial administrator passcode saved',
+        data: {
+          token,
+          expiresAt,
+          role: 'admin',
+          settings,
+          usage,
+          adminSdkConfigured: firebaseDiag.adminSdkConfigured,
+        },
       });
-      return;
-    }
+    })
+  );
 
-    adminSetupFailures.delete(attemptKey);
-    res.json({
-      success: true,
-      message: 'Administrator privileges configured on server',
-      data: {
-        isAdmin: true,
-        persistedToFirestore: Boolean(fsResult?.ok),
-        user: adminStore.getUser(authUser.uid),
-      },
-    });
-  });
+  app.get(
+    '/api/admin/session',
+    requireAdminAuth,
+    asyncHandler(async (req: RequestWithAdminAuth, res) => {
+      const ip = getClientIp(req);
+      const remoteSettings = await getSettingsFromFirestoreAdmin();
+      const settings = adminStore.hydrateSettings(remoteSettings);
+      const firebaseDiag = getAdminSdkDiagnostics();
+      res.json({
+        success: true,
+        message: 'Administrator session active',
+        data: {
+          role: 'admin',
+          settings,
+          usage: getUsageSummary(ip, 'admin'),
+          adminSdkConfigured: firebaseDiag.adminSdkConfigured,
+        },
+      });
+    })
+  );
 
-  app.get('/api/usage', verifyFirebaseBearer, (req: RequestWithAuth, res) => {
+  app.get('/api/usage', requireAdminAuth, (req: RequestWithAdminAuth, res) => {
     const ip = getClientIp(req);
-    const summary = getUsageSummary(ip, req.authUser!.uid);
+    const summary = getUsageSummary(ip, 'admin');
     res.json({
       success: true,
       message: 'Usage fetched successfully',
@@ -309,23 +338,11 @@ export function createApiApp(): express.Express {
 
   app.post(
     '/api/chat',
-    verifyFirebaseBearer,
-    requireVerifiedIfPolicyEnabled,
+    requireAdminAuth,
     upload.array('files', 3),
-    async (req: RequestWithAuth, res) => {
+    asyncHandler(async (req: RequestWithAdminAuth, res) => {
       const ip = getClientIp(req);
-      const authUser = req.authUser!;
       try {
-        const settings = adminStore.getSettings();
-        if (settings.maintenanceMode && !authUser.isAdmin) {
-          res.status(503).json({
-            success: false,
-            message: 'Maintenance mode active',
-            error: 'Madhu AI is temporarily in maintenance mode. Please try again shortly.',
-          });
-          return;
-        }
-
         const body = (req.body || {}) as Record<string, unknown>;
         const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
         const requestedMode = typeof body.mode === 'string' ? body.mode : 'auto';
@@ -351,8 +368,7 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        const identity = authUser.uid;
-        if (actionType === 'normal' && checkDuplicateRequest(identity, `${requestedMode}:${prompt.slice(0, 200)}`)) {
+        if (actionType === 'normal' && checkDuplicateRequest('admin', `${requestedMode}:${prompt.slice(0, 200)}`)) {
           res.status(429).json({
             success: false,
             message: 'Duplicate request blocked',
@@ -363,7 +379,7 @@ export function createApiApp(): express.Express {
 
         const quota = checkAndConsumeQuota({
           ip,
-          uid: authUser.uid,
+          uid: 'admin',
           customDailyLimit: Number.isFinite(customDailyLimit) && customDailyLimit > 0 ? customDailyLimit : undefined,
         });
         if (!quota.allowed) {
@@ -428,8 +444,6 @@ export function createApiApp(): express.Express {
           actionType,
         });
 
-        adminStore.recordUserActivity(authUser.uid, parsedAttachments.length);
-
         res.json({
           success: true,
           message: 'Response generated successfully',
@@ -459,16 +473,14 @@ export function createApiApp(): express.Express {
           error: formatted.error,
         });
       }
-    }
+    })
   );
 
   app.post(
     '/api/translate',
-    verifyFirebaseBearer,
-    requireVerifiedIfPolicyEnabled,
-    async (req: RequestWithAuth, res) => {
+    requireAdminAuth,
+    asyncHandler(async (req: RequestWithAdminAuth, res) => {
       const ip = getClientIp(req);
-      const authUser = req.authUser!;
       try {
         const { text, targetLanguage, tone } = (req.body || {}) as {
           text?: string;
@@ -485,48 +497,45 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        const quota = checkAndConsumeQuota({ ip, uid: authUser.uid });
-      if (!quota.allowed) {
-        res.status(429).json({
-          success: false,
-          message: 'Usage limit reached',
-          error: quota.reason || 'Rate limit exceeded.',
+        const quota = checkAndConsumeQuota({ ip, uid: 'admin' });
+        if (!quota.allowed) {
+          res.status(429).json({
+            success: false,
+            message: 'Usage limit reached',
+            error: quota.reason || 'Rate limit exceeded.',
+          });
+          return;
+        }
+
+        const translated = await translateTextWithMadhu({
+          text: text.slice(0, 20000),
+          targetLanguage: targetLanguage.slice(0, 40),
+          tone,
         });
-        return;
+
+        res.json({
+          success: true,
+          message: 'Translation completed successfully',
+          data: { translated, usage: quota },
+        });
+      } catch (err) {
+        recordServerError();
+        const formatted = formatGeminiErrorMessage(err);
+        res.status(formatted.status).json({
+          success: false,
+          message: formatted.message,
+          error: formatted.error,
+        });
       }
-
-      const translated = await translateTextWithMadhu({
-        text: text.slice(0, 20000),
-        targetLanguage: targetLanguage.slice(0, 40),
-        tone,
-      });
-
-      adminStore.recordUserActivity(authUser.uid, 0);
-
-      res.json({
-        success: true,
-        message: 'Translation completed successfully',
-        data: { translated, usage: quota },
-      });
-    } catch (err) {
-      recordServerError();
-      const formatted = formatGeminiErrorMessage(err);
-      res.status(formatted.status).json({
-        success: false,
-        message: formatted.message,
-        error: formatted.error,
-      });
-    }
-  });
+    })
+  );
 
   app.post(
     '/api/analyze-file',
-    verifyFirebaseBearer,
-    requireVerifiedIfPolicyEnabled,
+    requireAdminAuth,
     upload.single('file'),
-    async (req: RequestWithAuth, res) => {
+    asyncHandler(async (req: RequestWithAdminAuth, res) => {
       const ip = getClientIp(req);
-      const authUser = req.authUser!;
       try {
         if (!req.file) {
           res.status(400).json({
@@ -537,7 +546,7 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        const quota = checkAndConsumeQuota({ ip, uid: authUser.uid });
+        const quota = checkAndConsumeQuota({ ip, uid: 'admin' });
         if (!quota.allowed) {
           res.status(429).json({
             success: false,
@@ -567,8 +576,6 @@ export function createApiApp(): express.Express {
           classification,
         });
 
-        adminStore.recordUserActivity(authUser.uid, 1);
-
         res.json({
           success: true,
           message: 'File analyzed successfully',
@@ -593,27 +600,15 @@ export function createApiApp(): express.Express {
           error: formatted.error,
         });
       }
-    }
+    })
   );
 
   app.post(
     '/api/image',
-    verifyFirebaseBearer,
-    requireVerifiedIfPolicyEnabled,
-    async (req: RequestWithAuth, res) => {
+    requireAdminAuth,
+    asyncHandler(async (req: RequestWithAdminAuth, res) => {
       const ip = getClientIp(req);
-      const authUser = req.authUser!;
       try {
-        const settings = adminStore.getSettings();
-        if (!settings.allowImageGen && !authUser.isAdmin) {
-          res.status(403).json({
-            success: false,
-            message: 'Image generation disabled',
-            error: 'AI image generation is currently disabled by administrator settings.',
-          });
-          return;
-        }
-
         const { prompt, aspectRatio } = (req.body || {}) as { prompt?: string; aspectRatio?: string };
         if (!prompt || typeof prompt !== 'string' || prompt.trim().length < 3) {
           res.status(400).json({
@@ -624,7 +619,7 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        const quota = checkAndConsumeQuota({ ip, uid: authUser.uid });
+        const quota = checkAndConsumeQuota({ ip, uid: 'admin' });
         if (!quota.allowed) {
           res.status(429).json({
             success: false,
@@ -638,7 +633,6 @@ export function createApiApp(): express.Express {
           prompt: prompt.trim().slice(0, 2000),
           aspectRatio,
         });
-        adminStore.recordUserActivity(authUser.uid, 0);
         res.json({
           success: true,
           message: imgResult.message,
@@ -653,103 +647,231 @@ export function createApiApp(): express.Express {
           error: formatted.error,
         });
       }
-    }
+    })
   );
 
-  app.get('/api/admin/metrics', verifyFirebaseBearer, requireAdmin, async (_req, res) => {
-    const fsUsers = await listUsersFromFirestoreAdmin();
-    const users = fsUsers && fsUsers.length > 0 ? fsUsers : adminStore.listUsers();
-    res.json({
-      success: true,
-      message: 'Admin metrics fetched successfully',
-      data: {
-        ...getAdminMetrics(),
-        totalRegisteredUsers: users.length,
-        activeAccounts: users.filter((u) => u.accountStatus === 'active').length,
-        deactivatedAccounts: users.filter((u) => u.accountStatus === 'deactivated').length,
-        settings: adminStore.getSettings(),
-      },
-    });
-  });
-
-  app.get('/api/admin/users', verifyFirebaseBearer, requireAdmin, async (_req, res) => {
-    const fsUsers = await listUsersFromFirestoreAdmin();
-    const users = fsUsers && fsUsers.length > 0 ? fsUsers : adminStore.listUsers();
-    res.json({
-      success: true,
-      message: 'Registered users fetched successfully',
-      data: { users },
-    });
-  });
-
-  app.post('/api/admin/users/:uid/status', verifyFirebaseBearer, requireAdmin, async (req: RequestWithAuth, res) => {
-    const targetUid = String(req.params.uid || '').trim();
-    const { accountStatus } = (req.body || {}) as { accountStatus?: string };
-    if (accountStatus !== 'active' && accountStatus !== 'deactivated') {
-      res.status(400).json({
-        success: false,
-        message: 'Invalid account status',
-        error: 'accountStatus must be "active" or "deactivated".',
+  // Admin Workspace Persistence Routes (backed by Firestore Admin SDK when configured)
+  app.get(
+    '/api/workspace/chats',
+    requireAdminAuth,
+    asyncHandler(async (_req, res) => {
+      const chats = await listAdminChatsFirestore();
+      res.json({
+        success: true,
+        message: 'Chats fetched',
+        data: { chats: chats || [], remoteSynced: chats !== null },
       });
-      return;
-    }
-    const result = adminStore.setUserAccountStatus(targetUid, accountStatus, req.authUser!.uid);
-    const fsUpdated = await setUserStatusInFirestoreAdmin(targetUid, accountStatus);
-    if (!result.ok && !fsUpdated) {
-      res.status(400).json({
-        success: false,
-        message: 'Unable to update account status',
-        error: result.error || 'Failed to update status.',
-      });
-      return;
-    }
-    res.json({
-      success: true,
-      message: `User account ${accountStatus === 'active' ? 'activated' : 'deactivated'} successfully`,
-      data: { user: result.user || { uid: targetUid, accountStatus } },
-    });
-  });
+    })
+  );
 
-  app.post('/api/admin/config', verifyFirebaseBearer, requireAdmin, async (req: RequestWithAuth, res) => {
-    const {
-      userDailyLimit,
-      guestHourlyLimit,
-      burstPerMinute,
-      maxFileSizeMb,
-      allowImageGen,
-      maintenanceMode,
-      requireEmailVerification,
-    } = (req.body || {}) as {
-      userDailyLimit?: number;
-      guestHourlyLimit?: number;
-      burstPerMinute?: number;
-      maxFileSizeMb?: number;
-      allowImageGen?: boolean;
-      maintenanceMode?: boolean;
-      requireEmailVerification?: boolean;
-    };
-    updateServerRateConfig({
-      userDailyLimit,
-      guestHourlyLimit,
-      burstPerMinute,
-    });
-    const updatedSettings = adminStore.updateSettings(
-      {
+  app.post(
+    '/api/workspace/chats',
+    requireAdminAuth,
+    asyncHandler(async (req, res) => {
+      const chat = (req.body || {}) as Partial<WorkspaceChatRecord>;
+      if (!isSafeId(chat.id)) {
+        res.status(400).json({ success: false, message: 'Invalid chat ID', error: 'Invalid chat ID.' });
+        return;
+      }
+      const normalized: WorkspaceChatRecord = {
+        id: chat.id,
+        title: typeof chat.title === 'string' && chat.title.trim() ? chat.title.trim().slice(0, 160) : 'New Chat',
+        category: typeof chat.category === 'string' ? chat.category.slice(0, 40) : 'general',
+        isSaved: Boolean(chat.isSaved),
+        messageCount: Number(chat.messageCount || 0),
+        createdAtMs: Number(chat.createdAtMs || Date.now()),
+        updatedAtMs: Number(chat.updatedAtMs || Date.now()),
+      };
+      const synced = await upsertAdminChatFirestore(normalized);
+      res.json({ success: true, message: 'Chat saved', data: { chat: normalized, remoteSynced: synced } });
+    })
+  );
+
+  app.delete(
+    '/api/workspace/chats/:chatId',
+    requireAdminAuth,
+    asyncHandler(async (req, res) => {
+      const { chatId } = req.params;
+      if (!isSafeId(chatId)) {
+        res.status(400).json({ success: false, message: 'Invalid chat ID', error: 'Invalid chat ID.' });
+        return;
+      }
+      const synced = await deleteAdminChatFirestore(chatId);
+      res.json({ success: true, message: 'Chat deleted', data: { deleted: true, remoteSynced: synced } });
+    })
+  );
+
+  app.get(
+    '/api/workspace/chats/:chatId/messages',
+    requireAdminAuth,
+    asyncHandler(async (req, res) => {
+      const { chatId } = req.params;
+      if (!isSafeId(chatId)) {
+        res.status(400).json({ success: false, message: 'Invalid chat ID', error: 'Invalid chat ID.' });
+        return;
+      }
+      const messages = await listAdminChatMessagesFirestore(chatId);
+      res.json({
+        success: true,
+        message: 'Messages fetched',
+        data: { messages: messages || [], remoteSynced: messages !== null },
+      });
+    })
+  );
+
+  app.post(
+    '/api/workspace/chats/:chatId/messages',
+    requireAdminAuth,
+    asyncHandler(async (req, res) => {
+      const { chatId } = req.params;
+      const msg = (req.body || {}) as Partial<WorkspaceMessageRecord>;
+      if (!isSafeId(chatId) || !isSafeId(msg.id)) {
+        res.status(400).json({ success: false, message: 'Invalid message ID', error: 'Invalid chat or message ID.' });
+        return;
+      }
+      const normalized: WorkspaceMessageRecord = {
+        id: msg.id,
+        chatId,
+        role: msg.role === 'assistant' ? 'assistant' : 'user',
+        content: typeof msg.content === 'string' ? msg.content.slice(0, 60000) : '',
+        taskType: typeof msg.taskType === 'string' ? msg.taskType.slice(0, 40) : 'general',
+        taskLabel: typeof msg.taskLabel === 'string' ? msg.taskLabel.slice(0, 80) : 'General Intelligence',
+        feedback: msg.feedback === 'up' || msg.feedback === 'down' ? msg.feedback : 'none',
+        artifactType: msg.artifactType || 'none',
+        artifactName: typeof msg.artifactName === 'string' ? msg.artifactName.slice(0, 160) : undefined,
+        artifactData: typeof msg.artifactData === 'string' ? msg.artifactData : undefined,
+        createdAtMs: Number(msg.createdAtMs || Date.now()),
+      };
+      const synced = await saveAdminChatMessageFirestore(normalized);
+      res.json({ success: true, message: 'Message saved', data: { message: normalized, remoteSynced: synced } });
+    })
+  );
+
+  app.post(
+    '/api/workspace/chats/:chatId/messages/:messageId/feedback',
+    requireAdminAuth,
+    asyncHandler(async (req, res) => {
+      const { chatId, messageId } = req.params;
+      const { rating } = (req.body || {}) as { rating?: string };
+      if (!isSafeId(chatId) || !isSafeId(messageId) || (rating !== 'up' && rating !== 'down')) {
+        res.status(400).json({ success: false, message: 'Invalid feedback payload', error: 'Invalid feedback rating.' });
+        return;
+      }
+      const synced = await updateAdminMessageFeedbackFirestore(chatId, messageId, rating);
+      res.json({ success: true, message: 'Feedback saved', data: { updated: true, remoteSynced: synced } });
+    })
+  );
+
+  app.get(
+    '/api/workspace/documents',
+    requireAdminAuth,
+    asyncHandler(async (_req, res) => {
+      const files = await listAdminDocumentsFirestore();
+      res.json({
+        success: true,
+        message: 'Documents fetched',
+        data: { files: files || [], remoteSynced: files !== null },
+      });
+    })
+  );
+
+  app.post(
+    '/api/workspace/documents',
+    requireAdminAuth,
+    asyncHandler(async (req, res) => {
+      const file = (req.body || {}) as Partial<WorkspaceFileRecord>;
+      if (!isSafeId(file.id) || typeof file.name !== 'string' || !file.name.trim()) {
+        res.status(400).json({ success: false, message: 'Invalid document', error: 'Invalid document record.' });
+        return;
+      }
+      const normalized: WorkspaceFileRecord = {
+        id: file.id,
+        name: file.name.trim().slice(0, 160),
+        fileType: file.fileType || 'txt',
+        source: file.source || 'generated',
+        summary: typeof file.summary === 'string' ? file.summary.slice(0, 2000) : '',
+        sizeBytes: Number(file.sizeBytes || 0),
+        payloadJson: typeof file.payloadJson === 'string' ? file.payloadJson : undefined,
+        createdAtMs: Number(file.createdAtMs || Date.now()),
+      };
+      const synced = await saveAdminDocumentFirestore(normalized);
+      res.json({ success: true, message: 'Document saved', data: { file: normalized, remoteSynced: synced } });
+    })
+  );
+
+  app.delete(
+    '/api/workspace/documents/:fileId',
+    requireAdminAuth,
+    asyncHandler(async (req, res) => {
+      const { fileId } = req.params;
+      if (!isSafeId(fileId)) {
+        res.status(400).json({ success: false, message: 'Invalid document ID', error: 'Invalid document ID.' });
+        return;
+      }
+      const synced = await deleteAdminDocumentFirestore(fileId);
+      res.json({ success: true, message: 'Document deleted', data: { deleted: true, remoteSynced: synced } });
+    })
+  );
+
+  app.get(
+    '/api/admin/metrics',
+    requireAdminAuth,
+    asyncHandler(async (_req, res) => {
+      const firebaseDiag = getAdminSdkDiagnostics();
+      const remoteSettings = await getSettingsFromFirestoreAdmin();
+      const settings = adminStore.hydrateSettings(remoteSettings);
+      res.json({
+        success: true,
+        message: 'Admin metrics fetched successfully',
+        data: {
+          ...getAdminMetrics(),
+          settings,
+          adminSdkConfigured: firebaseDiag.adminSdkConfigured,
+          firebaseProjectId: firebaseDiag.projectId,
+          firebaseDatabaseId: firebaseDiag.databaseId,
+        },
+      });
+    })
+  );
+
+  app.post(
+    '/api/admin/config',
+    requireAdminAuth,
+    asyncHandler(async (req: RequestWithAdminAuth, res) => {
+      const {
+        userDailyLimit,
+        guestHourlyLimit,
+        burstPerMinute,
+        maxFileSizeMb,
+        allowImageGen,
+        maintenanceMode,
+      } = (req.body || {}) as {
+        userDailyLimit?: number;
+        guestHourlyLimit?: number;
+        burstPerMinute?: number;
+        maxFileSizeMb?: number;
+        allowImageGen?: boolean;
+        maintenanceMode?: boolean;
+      };
+      updateServerRateConfig({
+        userDailyLimit,
+        guestHourlyLimit,
+        burstPerMinute,
+      });
+      const updatedSettings = adminStore.updateSettings({
         dailyFreeLimit: userDailyLimit,
         maxFileSizeMb,
         allowImageGen,
         maintenanceMode,
-        requireEmailVerification,
-      },
-      req.authUser!.uid
-    );
-    await saveSettingsToFirestoreAdmin(updatedSettings);
-    res.json({
-      success: true,
-      message: 'Configuration updated successfully',
-      data: { ok: true, metrics: getAdminMetrics(), settings: updatedSettings },
-    });
-  });
+      });
+      await saveSettingsToFirestoreAdmin(updatedSettings);
+      res.json({
+        success: true,
+        message: 'Configuration updated successfully',
+        data: { ok: true, metrics: getAdminMetrics(), settings: updatedSettings },
+      });
+    })
+  );
 
   // Catch-all for unknown /api routes or invalid HTTP methods (never return HTML!)
   app.all('/api/*', (req, res) => {
