@@ -5,54 +5,41 @@ interface Bucket {
   windowStart: number;
   dailyCount: number;
   dayKey: string;
+  lastSeen: number;
 }
 
 const ipBuckets = new Map<string, Bucket>();
-const userBuckets = new Map<string, Bucket>();
 const recentRequests = new Map<string, number>();
 
-export interface RateConfig {
-  guestHourlyLimit: number;
-  userDailyLimit: number;
-  burstPerMinute: number;
+const MAX_BUCKET_ENTRIES = 3000;
+
+function parseEnvPositiveInt(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : fallback;
 }
 
-const DEFAULT_RATE_CONFIG: RateConfig = {
-  guestHourlyLimit: 0,
-  userDailyLimit: 1000,
-  burstPerMinute: 30,
-};
-
-let activeConfig: RateConfig = { ...DEFAULT_RATE_CONFIG };
-let totalServerRequests = 0;
-let totalErrors = 0;
-let totalFilesProcessed = 0;
+const DAILY_LIMIT = parseEnvPositiveInt('PUBLIC_DAILY_LIMIT', 120);
+const BURST_PER_MINUTE = parseEnvPositiveInt('PUBLIC_BURST_PER_MINUTE', 20);
 
 function todayKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-export function updateServerRateConfig(partial: Partial<RateConfig>): void {
-  activeConfig = {
-    guestHourlyLimit: 0,
-    userDailyLimit: Math.max(1, Math.min(10000, partial.userDailyLimit ?? activeConfig.userDailyLimit)),
-    burstPerMinute: Math.max(2, Math.min(120, partial.burstPerMinute ?? activeConfig.burstPerMinute)),
-  };
+function pruneBucketsIfNeeded(now: number): void {
+  if (ipBuckets.size <= MAX_BUCKET_ENTRIES) return;
+  const cutoff = now - 24 * 60 * 60 * 1000;
+  for (const [k, b] of ipBuckets.entries()) {
+    if (b.lastSeen < cutoff) {
+      ipBuckets.delete(k);
+    }
+  }
 }
 
-export function recordFileProcessed(): void {
-  totalFilesProcessed += 1;
-}
-
-export function recordServerError(): void {
-  totalErrors += 1;
-}
-
-export function checkDuplicateRequest(identity: string, signatureInput: string): boolean {
-  const hash = crypto.createHash('sha256').update(`${identity}:${signatureInput}`).digest('hex');
+export function checkDuplicateRequest(ip: string, signatureInput: string): boolean {
+  const hash = crypto.createHash('sha256').update(`${ip}:${signatureInput}`).digest('hex');
   const now = Date.now();
   const prev = recentRequests.get(hash);
-  if (recentRequests.size > 500) {
+  if (recentRequests.size > 1000) {
     for (const [k, ts] of recentRequests.entries()) {
       if (now - ts > 5000) recentRequests.delete(k);
     }
@@ -64,101 +51,90 @@ export function checkDuplicateRequest(identity: string, signatureInput: string):
   return false;
 }
 
-export function checkAndConsumeQuota(params: {
-  ip: string;
-  uid: string;
-  customDailyLimit?: number;
-}): {
+export function checkAndConsumePublicQuota(ip: string): {
   allowed: boolean;
   reason?: string;
+  retryAfterSec?: number;
   remainingDaily: number;
   dailyLimit: number;
   dailyUsed: number;
+  isGuest: boolean;
   unlimited: boolean;
 } {
   const now = Date.now();
   const day = todayKey();
+  pruneBucketsIfNeeded(now);
 
-  const ipEntry = ipBuckets.get(params.ip) ?? {
+  const key = ip || 'unknown';
+  const entry = ipBuckets.get(key) ?? {
     count: 0,
     windowStart: now,
     dailyCount: 0,
     dayKey: day,
+    lastSeen: now,
   };
 
-  if (now - ipEntry.windowStart > 60_000) {
-    ipEntry.count = 0;
-    ipEntry.windowStart = now;
+  if (now - entry.windowStart >= 60_000) {
+    entry.count = 0;
+    entry.windowStart = now;
   }
-  if (ipEntry.dayKey !== day) {
-    ipEntry.dailyCount = 0;
-    ipEntry.dayKey = day;
+  if (entry.dayKey !== day) {
+    entry.dailyCount = 0;
+    entry.dayKey = day;
   }
+  entry.lastSeen = now;
 
-  const userEntry = userBuckets.get(params.uid) ?? {
-    count: 0,
-    windowStart: now,
-    dailyCount: 0,
-    dayKey: day,
-  };
-  if (now - userEntry.windowStart > 60_000) {
-    userEntry.count = 0;
-    userEntry.windowStart = now;
-  }
-  if (userEntry.dayKey !== day) {
-    userEntry.dailyCount = 0;
-    userEntry.dayKey = day;
-  }
-
-  if (userEntry.count >= Math.max(30, activeConfig.burstPerMinute)) {
+  if (entry.count >= BURST_PER_MINUTE) {
+    const retryAfterSec = Math.max(1, Math.ceil((60_000 - (now - entry.windowStart)) / 1000));
+    ipBuckets.set(key, entry);
     return {
       allowed: false,
-      reason: 'Short burst limit reached. Please pause for a few seconds and try again.',
-      remainingDaily: -1,
-      dailyLimit: -1,
-      dailyUsed: userEntry.dailyCount,
-      unlimited: true,
+      reason: `Too many requests in a short time. Please wait ${retryAfterSec} seconds and try again.`,
+      retryAfterSec,
+      remainingDaily: Math.max(0, DAILY_LIMIT - entry.dailyCount),
+      dailyLimit: DAILY_LIMIT,
+      dailyUsed: entry.dailyCount,
+      isGuest: false,
+      unlimited: false,
     };
   }
 
-  ipEntry.count += 1;
-  ipEntry.dailyCount += 1;
-  ipBuckets.set(params.ip, ipEntry);
+  if (entry.dailyCount >= DAILY_LIMIT) {
+    ipBuckets.set(key, entry);
+    return {
+      allowed: false,
+      reason: `Daily fair-use limit (${DAILY_LIMIT} requests/day) reached for your connection. Please try again tomorrow.`,
+      remainingDaily: 0,
+      dailyLimit: DAILY_LIMIT,
+      dailyUsed: entry.dailyCount,
+      isGuest: false,
+      unlimited: false,
+    };
+  }
 
-  userEntry.count += 1;
-  userEntry.dailyCount += 1;
-  userBuckets.set(params.uid, userEntry);
-  totalServerRequests += 1;
+  entry.count += 1;
+  entry.dailyCount += 1;
+  ipBuckets.set(key, entry);
 
   return {
     allowed: true,
-    remainingDaily: -1,
-    dailyLimit: -1,
-    dailyUsed: userEntry.dailyCount,
-    unlimited: true,
+    remainingDaily: Math.max(0, DAILY_LIMIT - entry.dailyCount),
+    dailyLimit: DAILY_LIMIT,
+    dailyUsed: entry.dailyCount,
+    isGuest: false,
+    unlimited: false,
   };
 }
 
-export function getUsageSummary(_ip: string, uid: string) {
+export function getPublicUsageSummary(ip: string) {
   const day = todayKey();
-  const userEntry = userBuckets.get(uid);
-  const used = userEntry && userEntry.dayKey === day ? userEntry.dailyCount : 0;
+  const entry = ipBuckets.get(ip || 'unknown');
+  const used = entry && entry.dayKey === day ? entry.dailyCount : 0;
   return {
     dailyUsed: used,
-    dailyLimit: -1,
-    remainingDaily: -1,
+    dailyLimit: DAILY_LIMIT,
+    remainingDaily: Math.max(0, DAILY_LIMIT - used),
     isGuest: false,
-    unlimited: true,
-  };
-}
-
-export function getAdminMetrics() {
-  return {
-    totalServerRequests,
-    totalFilesProcessed,
-    totalErrors,
-    activeUsersToday: userBuckets.size,
-    activeIpsToday: ipBuckets.size,
-    rateConfig: activeConfig,
+    unlimited: false,
   };
 }

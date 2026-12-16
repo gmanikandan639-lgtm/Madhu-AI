@@ -27,7 +27,7 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
     e.preventDefault();
     if (!prompt.trim() || loading) return;
     if (!allowImageGen) {
-      setNotice('AI image generation is currently disabled by administrator settings.');
+      setNotice('AI image generation is currently unavailable.');
       return;
     }
 

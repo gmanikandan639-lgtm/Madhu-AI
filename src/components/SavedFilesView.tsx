@@ -39,7 +39,7 @@ export const SavedFilesView: React.FC<SavedFilesViewProps> = ({ files, onDeleteF
             Saved Documents &amp; File History
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Admin workspace archive. Re-download generated Word, Excel, PowerPoint, and PDF records anytime.
+            Stored locally in this browser. Re-download generated Word, Excel, PowerPoint, and PDF records anytime.
           </p>
         </div>
 

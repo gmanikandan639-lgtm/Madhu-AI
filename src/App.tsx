@@ -1,16 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { SpeedInsights } from '@vercel/speed-insights/react';
+import { Menu, Moon, Sun } from 'lucide-react';
 import {
-  Menu,
-  Moon,
-  Sun,
-  AlertTriangle,
-  ShieldCheck,
-  LogOut,
-} from 'lucide-react';
-import {
+  clearAllWorkspaceData,
   createChatSession,
-  DEFAULT_APP_CONFIG,
   deleteChatSession,
   deleteSavedFile,
   listSavedFiles,
@@ -21,7 +14,6 @@ import {
   saveFileRecord,
   updateChatSession,
   updateMessageFeedback,
-  type AppConfigRecord,
   type ChatSessionRecord,
   type SavedFileRecord,
 } from './services/workspaceStore';
@@ -29,14 +21,10 @@ import {
   fetchHealthApi,
   fetchServerUsage,
   sendChatRequest,
-  setAdminSessionToken,
-  setOnUnauthorizedHandler,
-  type AdminLoginResponse,
   type UsageInfo,
 } from './services/apiClient';
 import type { GeneratedArtifactSpec } from './services/documentGenerator';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthScreen } from './components/AuthScreen';
 import { Sidebar, type WorkspaceSection } from './components/Sidebar';
 import { ChatWorkspace, type UiChatMessage } from './components/ChatWorkspace';
 import { PdfToolsView } from './components/PdfToolsView';
@@ -45,12 +33,6 @@ import { SavedFilesView } from './components/SavedFilesView';
 import { SettingsAndAdminView } from './components/SettingsAndAdminView';
 
 function MainApp() {
-  const [authReady, setAuthReady] = useState(false);
-  const [adminAuthenticated, setAdminAuthenticated] = useState(false);
-  const [setupRequired, setSetupRequired] = useState(false);
-  const [envKeyConfigured, setEnvKeyConfigured] = useState(false);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
-
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('madhu_theme');
     return saved === 'light' ? 'light' : 'dark';
@@ -65,7 +47,7 @@ function MainApp() {
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [messages, setMessages] = useState<UiChatMessage[]>([]);
   const [savedFiles, setSavedFiles] = useState<SavedFileRecord[]>([]);
-  const [appConfig, setAppConfig] = useState<AppConfigRecord>(DEFAULT_APP_CONFIG);
+  const [maxFileSizeMb, setMaxFileSizeMb] = useState(10);
   const [usage, setUsage] = useState<UsageInfo | null>(null);
 
   const [loading, setLoading] = useState(false);
@@ -77,76 +59,36 @@ function MainApp() {
     localStorage.setItem('madhu_theme', theme);
   }, [theme]);
 
-  const clearWorkspaceState = useCallback(() => {
-    setAdminSessionToken(null);
-    setAdminAuthenticated(false);
-    setChats([]);
-    setActiveChatId(null);
-    setMessages([]);
-    setSavedFiles([]);
-    setUsage(null);
-    setActiveSection('chat');
-    setChatError(null);
-  }, []);
-
-  const refreshHealthStatus = useCallback(async () => {
-    try {
-      const health = await fetchHealthApi();
-      setSetupRequired(Boolean(health.adminAuthStatus?.setupRequired));
-      setEnvKeyConfigured(Boolean(health.adminAuthStatus?.envKeyConfigured));
-      setAppConfig((prev) => ({
-        ...prev,
-        maintenanceMode: Boolean(health.maintenanceMode),
-      }));
-    } catch (err) {
-      setAuthNotice(err instanceof Error ? err.message : 'Unable to reach Madhu backend.');
-    } finally {
-      setAuthReady(true);
-    }
-  }, []);
-
   useEffect(() => {
-    setOnUnauthorizedHandler(() => {
-      clearWorkspaceState();
-      setAuthNotice('Administrator session expired. Please sign in again.');
-      void refreshHealthStatus();
-    });
-    void refreshHealthStatus();
-    return () => setOnUnauthorizedHandler(null);
-  }, [clearWorkspaceState, refreshHealthStatus]);
+    let active = true;
+    void (async () => {
+      const [loadedChats, loadedFiles] = await Promise.all([
+        listWorkspaceChats(),
+        listSavedFiles(),
+      ]);
+      if (!active) return;
+      setChats(loadedChats);
+      setSavedFiles(loadedFiles);
+    })();
 
-  const handleAuthenticated = useCallback(async (session: AdminLoginResponse) => {
-    setAuthNotice(null);
-    setSetupRequired(false);
-    setAdminAuthenticated(true);
-    setUsage(session.usage);
-    setAppConfig({
-      dailyFreeLimit: session.settings.dailyFreeLimit,
-      maxFileSizeMb: session.settings.maxFileSizeMb,
-      allowImageGen: session.settings.allowImageGen,
-      maintenanceMode: session.settings.maintenanceMode,
-      updatedBy: session.settings.updatedBy,
-    });
+    void fetchHealthApi()
+      .then((health) => {
+        if (active && health.maxFileSizeMb) {
+          setMaxFileSizeMb(health.maxFileSizeMb);
+        }
+      })
+      .catch(() => undefined);
 
-    const [loadedChats, loadedFiles, latestUsage] = await Promise.all([
-      listWorkspaceChats(),
-      listSavedFiles(),
-      fetchServerUsage().catch(() => session.usage),
-    ]);
-    setChats(loadedChats);
-    setSavedFiles(loadedFiles);
-    setUsage(latestUsage);
+    void fetchServerUsage()
+      .then((u) => {
+        if (active) setUsage(u);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+    };
   }, []);
-
-  const handleLogout = () => {
-    try {
-      abortRef.current?.abort();
-    } catch {
-      // ignore
-    }
-    clearWorkspaceState();
-    void refreshHealthStatus();
-  };
 
   const handleToggleTheme = (next: 'dark' | 'light') => {
     setTheme(next);
@@ -155,6 +97,14 @@ function MainApp() {
   const handleChangeLanguage = (lang: string) => {
     setPreferredLanguage(lang);
     localStorage.setItem('madhu_lang', lang);
+  };
+
+  const handleClearLocalData = () => {
+    clearAllWorkspaceData();
+    setChats([]);
+    setActiveChatId(null);
+    setMessages([]);
+    setSavedFiles([]);
   };
 
   const handleNewChat = () => {
@@ -225,11 +175,6 @@ function MainApp() {
       actionType?: 'normal' | 'continue' | 'regenerate';
       editIndex?: number;
     }) => {
-      if (!adminAuthenticated) {
-        setChatError('Administrator sign-in is required.');
-        return;
-      }
-
       setChatError(null);
       setLoading(true);
       const controller = new AbortController();
@@ -278,7 +223,6 @@ function MainApp() {
           mode: params.mode,
           preferredLanguage,
           actionType: params.actionType,
-          dailyLimit: appConfig.dailyFreeLimit,
           signal: controller.signal,
         });
 
@@ -362,7 +306,7 @@ function MainApp() {
         abortRef.current = null;
       }
     },
-    [activeChatId, adminAuthenticated, appConfig.dailyFreeLimit, messages, preferredLanguage]
+    [activeChatId, messages, preferredLanguage]
   );
 
   const handleFeedback = async (messageId: string, rating: 'up' | 'down') => {
@@ -404,32 +348,6 @@ function MainApp() {
     setSavedFiles((prev) => prev.filter((f) => f.id !== id));
   };
 
-  if (!authReady) {
-    return (
-      <div className="h-screen w-screen flex flex-col items-center justify-center bg-slate-50 dark:bg-[#070B16] text-slate-900 dark:text-slate-100 gap-3">
-        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-700 flex items-center justify-center text-white font-bold text-lg animate-pulse">
-          M
-        </div>
-        <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-          Initializing Madhu Admin Workspace...
-        </div>
-      </div>
-    );
-  }
-
-  if (!adminAuthenticated) {
-    return (
-      <AuthScreen
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-        setupRequired={setupRequired}
-        envKeyConfigured={envKeyConfigured}
-        externalNotice={authNotice}
-        onAuthenticated={handleAuthenticated}
-      />
-    );
-  }
-
   const activeChatSaved = Boolean(chats.find((c) => c.id === activeChatId)?.isSaved);
 
   const sectionTitleMap: Record<WorkspaceSection, string> = {
@@ -441,7 +359,6 @@ function MainApp() {
     image_creator: 'Image Creator',
     saved_files: 'Saved Documents',
     settings: 'Settings',
-    admin: 'Admin Console',
   };
 
   const chatPreset: 'chat' | 'writing' | 'excel' | 'reports' =
@@ -504,10 +421,10 @@ function MainApp() {
             {usage && (
               <button
                 type="button"
-                onClick={() => setActiveSection('admin')}
+                onClick={() => setActiveSection('settings')}
                 className="hidden sm:inline-flex items-center text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 tabular-nums whitespace-nowrap"
               >
-                {usage.dailyUsed} requests today · Admin
+                {usage.dailyUsed} / {usage.dailyLimit} today
               </button>
             )}
 
@@ -519,33 +436,8 @@ function MainApp() {
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveSection('admin')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-indigo-600 dark:text-indigo-300 whitespace-nowrap transition-colors"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Admin
-            </button>
-
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-medium text-red-600 dark:text-red-400 whitespace-nowrap transition-colors"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
           </div>
         </header>
-
-        {appConfig.maintenanceMode && (
-          <div className="px-4 py-2 bg-amber-500/15 border-b border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>Maintenance banner is enabled in Admin Console.</span>
-          </div>
-        )}
 
         {isChatMode && (
           <ChatWorkspace
@@ -584,25 +476,21 @@ function MainApp() {
           />
         )}
 
-        {activeSection === 'image_creator' && (
-          <ImageCreatorView allowImageGen={appConfig.allowImageGen} />
-        )}
+        {activeSection === 'image_creator' && <ImageCreatorView allowImageGen={true} />}
 
         {activeSection === 'saved_files' && (
           <SavedFilesView files={savedFiles} onDeleteFile={handleDeleteSavedFile} />
         )}
 
-        {(activeSection === 'settings' || activeSection === 'admin') && (
+        {activeSection === 'settings' && (
           <SettingsAndAdminView
-            mode={activeSection}
             theme={theme}
             onToggleTheme={handleToggleTheme}
             preferredLanguage={preferredLanguage}
             onChangeLanguage={handleChangeLanguage}
             usage={usage}
-            appConfig={appConfig}
-            onConfigUpdated={setAppConfig}
-            onLogout={handleLogout}
+            maxFileSizeMb={maxFileSizeMb}
+            onClearLocalData={handleClearLocalData}
           />
         )}
 

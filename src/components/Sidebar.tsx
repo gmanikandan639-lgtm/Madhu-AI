@@ -9,7 +9,6 @@ import {
   FileEdit,
   Image as ImageIcon,
   Settings,
-  ShieldCheck,
   Trash2,
   Bookmark,
   Search,
@@ -27,8 +26,7 @@ export type WorkspaceSection =
   | 'pdf_tools'
   | 'image_creator'
   | 'saved_files'
-  | 'settings'
-  | 'admin';
+  | 'settings';
 
 interface SidebarProps {
   activeSection: WorkspaceSection;
@@ -74,7 +72,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'pdf_tools', label: 'PDF Tools', icon: <FileEdit className="w-4 h-4 shrink-0" /> },
     { id: 'image_creator', label: 'Image Creator', icon: <ImageIcon className="w-4 h-4 shrink-0" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4 shrink-0" /> },
-    { id: 'admin', label: 'Admin Console', icon: <ShieldCheck className="w-4 h-4 shrink-0" /> },
   ];
 
   const commitRename = async (chatId: string) => {
@@ -113,7 +110,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               MADHU
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              Admin AI Workspace
+              Super Intelligent Assistant
             </div>
           </div>
         </button>
