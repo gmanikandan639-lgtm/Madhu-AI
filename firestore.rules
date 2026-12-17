@@ -1,9 +1,239 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Admin-only server-mediated access: direct browser/client reads and writes are denied.
-    // All Firestore operations run through verified backend Admin SDK endpoints.
     match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'gmanikandan639@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 180))
+        && data.role == 'user'
+        && data.accountStatus == 'active'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVoicePreferences(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'voiceInputEnabled',
+          'voiceOutputEnabled',
+          'voiceLanguage',
+          'voiceName',
+          'speechRate',
+          'autoReadResponses',
+          'preferNaturalServerVoice',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'voiceInputEnabled',
+          'voiceOutputEnabled',
+          'voiceLanguage',
+          'voiceName',
+          'speechRate',
+          'autoReadResponses',
+          'preferNaturalServerVoice',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.voiceInputEnabled is bool
+        && data.voiceOutputEnabled is bool
+        && data.voiceLanguage is string && data.voiceLanguage.size() >= 2 && data.voiceLanguage.size() <= 32
+        && data.voiceName is string && data.voiceName.size() <= 120
+        && data.speechRate is number && data.speechRate >= 0.5 && data.speechRate <= 2.0
+        && data.autoReadResponses is bool
+        && data.preferNaturalServerVoice is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSuggestionCategory(cat) {
+      return cat in [
+        'response_style',
+        'language_quality',
+        'voice_experience',
+        'feature_request',
+        'accuracy_source',
+        'bug_report',
+        'other'
+      ];
+    }
+
+    function isValidSuggestionStatus(status) {
+      return status in ['pending', 'approved', 'rejected', 'implemented'];
+    }
+
+    function isValidUserSuggestion(data, suggestionId) {
+      return data.keys().hasAll(['id', 'uid', 'suggestion', 'category', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id',
+          'uid',
+          'userEmail',
+          'suggestion',
+          'category',
+          'summary',
+          'status',
+          'adminNote',
+          'approvedRoutingHint',
+          'reviewedBy',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == suggestionId && data.id.size() <= 128
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 180))
+        && data.suggestion is string && data.suggestion.size() >= 3 && data.suggestion.size() <= 2000
+        && data.category is string && isValidSuggestionCategory(data.category)
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 300))
+        && data.status is string && isValidSuggestionStatus(data.status)
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500))
+        && (!('approvedRoutingHint' in data) || (data.approvedRoutingHint is string && data.approvedRoutingHint.size() <= 300))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /userPreferences/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidVoicePreferences(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidVoicePreferences(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'voiceInputEnabled',
+          'voiceOutputEnabled',
+          'voiceLanguage',
+          'voiceName',
+          'speechRate',
+          'autoReadResponses',
+          'preferNaturalServerVoice',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    match /userSuggestions/{suggestionId} {
+      allow get: if isValidId(suggestionId)
+        && isVerifiedUser()
+        && (existing().uid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isValidId(suggestionId)
+        && isVerifiedUser()
+        && isValidUserSuggestion(incoming(), suggestionId)
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'pending'
+        && !('adminNote' in incoming())
+        && !('approvedRoutingHint' in incoming())
+        && !('reviewedBy' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(suggestionId)
+        && isAdmin()
+        && isValidUserSuggestion(incoming(), suggestionId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().suggestion == existing().suggestion
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'adminNote',
+          'approvedRoutingHint',
+          'reviewedBy',
+          'category',
+          'summary',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(suggestionId) && isAdmin();
+    }
+
+    match /dailyDiscoveries/{discoveryId} {
+      allow get: if isValidId(discoveryId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /dailyDigests/{digestId} {
+      allow get: if isValidId(digestId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /adminWorkspace/{document=**} {
       allow read, write: if false;
     }
   }

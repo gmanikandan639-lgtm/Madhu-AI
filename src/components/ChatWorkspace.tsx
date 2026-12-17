@@ -32,6 +32,12 @@ import {
   CloudSun,
   TrendingUp,
   Globe,
+  AlertCircle,
+  Volume2,
+  VolumeX,
+  Play,
+  Pause,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   downloadDocx,
@@ -44,10 +50,17 @@ import {
 import { compressImageFile } from '../services/imageCompression';
 import {
   translateResponseApi,
+  type GeneratedImagePayload,
   type GroundingPayload,
   type LiveDataBundle,
   type ModelExecutionMeta,
+  type ResponseTimingMeta,
 } from '../services/apiClient';
+import {
+  transcribeAudioBlobOnServer,
+  type VoicePlaybackState,
+  type VoicePreferences,
+} from '../services/voiceService';
 import { GroundingFooterView, LiveCardsBundleView } from './LiveCards';
 import type { WorkspaceSection } from './Sidebar';
 
@@ -61,9 +74,13 @@ export interface UiChatMessage {
   artifactType: 'none' | 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'txt' | 'image';
   artifactName?: string;
   artifact?: GeneratedArtifactSpec;
+  generatedImage?: GeneratedImagePayload;
+  toolNotice?: string;
+  clarificationRequested?: boolean;
   modelMeta?: ModelExecutionMeta;
   grounding?: GroundingPayload;
   liveData?: LiveDataBundle;
+  timing?: ResponseTimingMeta;
   attachments?: Array<{ filename: string; summaryInfo: string }>;
   createdAtMs: number;
 }
@@ -77,11 +94,20 @@ export interface ChatErrorState {
 interface ChatWorkspaceProps {
   messages: UiChatMessage[];
   loading: boolean;
+  streamingStage: string | null;
+  streamingMessageId: string | null;
   error: ChatErrorState | null;
   activePreset: 'chat' | 'writing' | 'excel' | 'reports';
   preferredLanguage: string;
   isSavedChat: boolean;
   clearInputSignal: number;
+  voicePrefs: VoicePreferences;
+  playbackState: VoicePlaybackState;
+  onToggleVoiceMode: () => void;
+  onSpeakMessage: (msgId: string, text: string) => void;
+  onPauseSpeech: () => void;
+  onResumeSpeech: () => void;
+  onStopSpeech: () => void;
   onSendMessage: (params: {
     prompt: string;
     files: File[];
@@ -218,11 +244,20 @@ const PRESET_BANNERS: Record<
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   messages,
   loading,
+  streamingStage,
+  streamingMessageId,
   error,
   activePreset,
   preferredLanguage,
   isSavedChat,
   clearInputSignal,
+  voicePrefs,
+  playbackState,
+  onToggleVoiceMode,
+  onSpeakMessage,
+  onPauseSpeech,
+  onResumeSpeech,
+  onStopSpeech,
   onSendMessage,
   onRetryLastRequest,
   onDismissError,
@@ -235,6 +270,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [input, setInput] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [listening, setListening] = useState(false);
+  const [transcribingAudio, setTranscribingAudio] = useState(false);
+  const [voiceDraft, setVoiceDraft] = useState<string | null>(null);
+  const [detectedVoiceLang, setDetectedVoiceLang] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
@@ -249,6 +287,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const mediaRecorderRef = useRef<{ stop: () => void; stream: MediaStream } | null>(null);
   const submitLockRef = useRef(false);
 
   useEffect(() => {
@@ -282,10 +321,71 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     setFiles(next);
   };
 
-  const handleVoiceToggle = () => {
+  const startAudioClipRecorder = async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceError('Microphone recording is not supported in this browser. Please type your message.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: BlobPart[] = [];
+      const recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        mediaRecorderRef.current = null;
+        setListening(false);
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 400) {
+          setVoiceError('No clear speech captured. Please hold or speak a bit longer.');
+          return;
+        }
+        setTranscribingAudio(true);
+        try {
+          const res = await transcribeAudioBlobOnServer(blob, voicePrefs.voiceLanguage);
+          if (res.transcript) {
+            setVoiceDraft((prev) => (prev ? `${prev} ${res.transcript}` : res.transcript));
+            setDetectedVoiceLang(res.detectedLanguage);
+          } else {
+            setVoiceError('Could not recognize speech clearly. Please try again.');
+          }
+        } catch (err) {
+          setVoiceError(err instanceof Error ? err.message : 'Unable to transcribe audio right now.');
+        } finally {
+          setTranscribingAudio(false);
+        }
+      };
+      mediaRecorderRef.current = { stop: () => recorder.stop(), stream };
+      setListening(true);
+      recorder.start();
+    } catch (err) {
+      setListening(false);
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setVoiceError('Microphone permission denied. Allow microphone access in your browser settings.');
+      } else {
+        setVoiceError('Unable to access your microphone. Please check device permissions.');
+      }
+    }
+  };
+
+  const handleVoiceToggle = async (preferSmartAudio = false) => {
     setVoiceError(null);
-    if (listening && recognitionRef.current) {
-      recognitionRef.current.stop();
+    if (!voicePrefs.voiceInputEnabled) {
+      setVoiceError('Voice input is currently turned off in Settings.');
+      return;
+    }
+
+    if (listening) {
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+        recognitionRef.current = null;
+      }
+      if (mediaRecorderRef.current) {
+        mediaRecorderRef.current.stop();
+      }
       setListening(false);
       return;
     }
@@ -296,7 +396,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         interimResults: boolean;
         continuous: boolean;
         onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-        onerror: () => void;
+        onerror: (e: { error?: string }) => void;
         onend: () => void;
         start: () => void;
         stop: () => void;
@@ -306,7 +406,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         interimResults: boolean;
         continuous: boolean;
         onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-        onerror: () => void;
+        onerror: (e: { error?: string }) => void;
         onend: () => void;
         start: () => void;
         stop: () => void;
@@ -314,30 +414,62 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     };
 
     const SpeechCtor = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!SpeechCtor) {
-      setVoiceError('Voice input is not supported in this browser. Please type your request.');
+    // Use MediaRecorder -> Gemini STT for multi-language auto-detection or browsers lacking SpeechRecognition
+    if (preferSmartAudio || !SpeechCtor) {
+      await startAudioClipRecorder();
       return;
     }
 
+    const preferredSpeechLang =
+      voicePrefs.voiceLanguage && voicePrefs.voiceLanguage !== 'auto'
+        ? voicePrefs.voiceLanguage
+        : typeof navigator !== 'undefined' && navigator.language
+          ? navigator.language
+          : 'en-IN';
+
     const recognition = new SpeechCtor();
-    recognition.lang = 'en-US';
-    recognition.interimResults = false;
+    recognition.lang = preferredSpeechLang;
+    recognition.interimResults = true;
     recognition.continuous = false;
     recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      const parts: string[] = [];
+      for (let i = 0; i < event.results.length; i++) {
+        const piece = event.results[i]?.[0]?.transcript || '';
+        if (piece) parts.push(piece);
+      }
+      const transcript = parts.join(' ').trim();
       if (transcript) {
-        setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
+        setVoiceDraft(transcript);
+        setDetectedVoiceLang(preferredSpeechLang);
       }
     };
-    recognition.onerror = () => {
+    recognition.onerror = (ev) => {
       setListening(false);
-      setVoiceError('Could not capture microphone audio. Check microphone permissions.');
+      if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+        setVoiceError('Microphone permission denied. Please enable mic access in browser settings.');
+      } else {
+        setVoiceError('Could not capture voice cleanly. You can also try Multi-Lang Audio Record.');
+      }
     };
     recognition.onend = () => setListening(false);
 
     recognitionRef.current = recognition;
     setListening(true);
     recognition.start();
+  };
+
+  const handleSubmitVoiceDraft = async () => {
+    const clean = (voiceDraft || '').trim();
+    if (!clean || loading) return;
+    setVoiceDraft(null);
+    setDetectedVoiceLang(null);
+    await onSendMessage({
+      prompt: clean,
+      files: [...files],
+      mode: activePreset === 'chat' ? 'auto' : activePreset === 'reports' ? 'report' : activePreset,
+      actionType: 'normal',
+    });
+    setFiles([]);
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
@@ -428,6 +560,55 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
       )}
 
+      {voiceDraft !== null && (
+        <div className="mx-3 mt-3 p-3 rounded-xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+              Recognized Speech (Editable){detectedVoiceLang ? ` · ${detectedVoiceLang}` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setVoiceDraft(null);
+                setDetectedVoiceLang(null);
+              }}
+              className="text-slate-500 hover:text-red-500"
+            >
+              Cancel
+            </button>
+          </div>
+          <textarea
+            rows={2}
+            value={voiceDraft}
+            onChange={(e) => setVoiceDraft(e.target.value)}
+            className="w-full rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-none"
+          />
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const draft = voiceDraft.trim();
+                if (draft) setInput((prev) => (prev ? `${prev} ${draft}` : draft));
+                setVoiceDraft(null);
+                setDetectedVoiceLang(null);
+                textareaRef.current?.focus();
+              }}
+              className="px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800"
+            >
+              Move to Prompt Box
+            </button>
+            <button
+              type="button"
+              disabled={loading || !voiceDraft.trim()}
+              onClick={() => void handleSubmitVoiceDraft()}
+              className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold"
+            >
+              Submit Speech
+            </button>
+          </div>
+        </div>
+      )}
+
       <textarea
         ref={textareaRef}
         rows={messages.length === 0 ? 3 : 2}
@@ -448,8 +629,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none disabled:opacity-60"
       />
 
-      <div className="flex items-center justify-between gap-2 px-3 pb-3 pt-1">
-        <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-3 pt-1">
+        <div className="flex flex-wrap items-center gap-1">
           <input
             ref={fileInputRef}
             type="file"
@@ -485,18 +666,66 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <span className="hidden sm:inline">Image</span>
           </button>
 
+          {voicePrefs.voiceInputEnabled && (
+            <>
+              <button
+                type="button"
+                disabled={transcribingAudio}
+                onClick={() => void handleVoiceToggle(false)}
+                title="Voice dictation"
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  listening
+                    ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                <span className="hidden sm:inline">
+                  {transcribingAudio ? 'Transcribing...' : listening ? 'Stop Mic' : 'Voice'}
+                </span>
+              </button>
+
+              {!listening && (
+                <button
+                  type="button"
+                  disabled={transcribingAudio}
+                  onClick={() => void handleVoiceToggle(true)}
+                  title="Record multi-language / mixed speech audio clip"
+                  className="hidden md:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                >
+                  Auto-Detect Audio
+                </button>
+              )}
+            </>
+          )}
+
           <button
             type="button"
-            onClick={handleVoiceToggle}
-            title="Voice input"
+            onClick={onToggleVoiceMode}
+            title="Toggle automatic Voice Read-Aloud mode"
             className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-              listening
-                ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              voicePrefs.voiceOutputEnabled
+                ? 'bg-indigo-600/15 text-indigo-600 dark:text-indigo-300'
+                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
-            {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            <span className="hidden sm:inline">{listening ? 'Stop' : 'Voice'}</span>
+            {voicePrefs.voiceOutputEnabled ? (
+              <Volume2 className="w-4 h-4" />
+            ) : (
+              <VolumeX className="w-4 h-4" />
+            )}
+            <span className="hidden sm:inline">
+              {voicePrefs.voiceOutputEnabled ? 'Voice On' : 'Text Mode'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateSection('settings')}
+            title="Voice language, speed & voice selection settings"
+            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>
         </div>
 
@@ -752,11 +981,21 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         Madhu
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span>{msg.taskLabel}</span>
+                      <span>Auto-routed: {msg.taskLabel}</span>
                       {msg.modelMeta?.fallbackUsed && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span>Backup model: {msg.modelMeta.modelUsed}</span>
+                        </>
+                      )}
+                      {msg.timing && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">
+                            {msg.timing.cacheHit
+                              ? `Cached ${(msg.timing.totalMs / 1000).toFixed(2)}s`
+                              : `${(msg.timing.ttftMs / 1000).toFixed(2)}s first token`}
+                          </span>
                         </>
                       )}
                       {override && (
@@ -774,6 +1013,37 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       </span>
                     </div>
 
+                    {/* Tool or API unavailability notice */}
+                    {msg.toolNotice && (
+                      <div className="flex items-start gap-2 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{msg.toolNotice}</span>
+                      </div>
+                    )}
+
+                    {/* Inline Generated AI Image */}
+                    {msg.generatedImage?.dataUrl && (
+                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-3 space-y-2.5">
+                        <img
+                          src={msg.generatedImage.dataUrl}
+                          alt={msg.generatedImage.prompt}
+                          referrerPolicy="no-referrer"
+                          className="max-h-[420px] rounded-lg border border-slate-200 dark:border-slate-700 object-contain"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <span>Ratio {msg.generatedImage.aspectRatio}</span>
+                          <a
+                            href={msg.generatedImage.dataUrl}
+                            download={`Madhu_Image_${msg.createdAtMs}.png`}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Download PNG
+                          </a>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Live Structured Data Cards (Cricket Scorecard, Weather, FX) */}
                     {msg.liveData && (
                       <LiveCardsBundleView
@@ -788,8 +1058,37 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
                     {/* Response Surface */}
                     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] px-5 py-4 text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-relaxed prose prose-slate dark:prose-invert max-w-none prose-pre:bg-slate-900 prose-pre:text-slate-100 prose-table:text-xs sm:prose-table:text-sm">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{displayedText}</ReactMarkdown>
+                      {displayedText ? (
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{displayedText}</ReactMarkdown>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                            {streamingStage || 'Madhu is thinking...'}
+                          </div>
+                          <div className="h-3 w-3/4 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                          <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                        </div>
+                      )}
                     </div>
+
+                    {/* Live Voice Sentence Highlight Banner */}
+                    {playbackState.messageId === msg.id &&
+                      playbackState.status !== 'idle' &&
+                      playbackState.activeSentenceIndex >= 0 &&
+                      playbackState.sentences[playbackState.activeSentenceIndex] && (
+                        <div className="rounded-lg border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/80 dark:bg-indigo-950/30 px-3.5 py-2 text-xs text-slate-800 dark:text-slate-200 space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                            <span>
+                              Now Reading · Sentence {playbackState.activeSentenceIndex + 1} of{' '}
+                              {playbackState.sentences.length}
+                            </span>
+                            <span>{playbackState.status === 'paused' ? 'Paused' : 'Speaking'}</span>
+                          </div>
+                          <p className="font-medium text-slate-900 dark:text-white leading-relaxed">
+                            {playbackState.sentences[playbackState.activeSentenceIndex]}
+                          </p>
+                        </div>
+                      )}
 
                     {/* Grounding Sources, Timestamps & Google Search Suggestions */}
                     {msg.grounding && <GroundingFooterView grounding={msg.grounding} />}
@@ -825,6 +1124,23 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           >
                             <Download className="w-3.5 h-3.5" />
                             Download PPTX ({msg.artifact.filename})
+                          </button>
+                        )}
+                        {msg.artifact?.type === 'pdf' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const pdfArt = msg.artifact as Extract<GeneratedArtifactSpec, { type: 'pdf' }>;
+                              void downloadPdfFromMarkdown(
+                                pdfArt.title,
+                                pdfArt.contentMarkdown,
+                                pdfArt.filename
+                              );
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Download PDF ({msg.artifact.filename})
                           </button>
                         )}
                         {msg.artifact && (
@@ -867,19 +1183,65 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     )}
 
                     {/* Response Action Toolbar */}
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(msg.id, displayedText)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-                      >
-                        {copiedId === msg.id ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    {displayedText && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                        {/* Voice Playback Controls (Play / Pause / Resume / Replay / Stop) */}
+                        {playbackState.messageId === msg.id && playbackState.status !== 'idle' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                playbackState.status === 'playing' ? onPauseSpeech() : onResumeSpeech()
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-600/12 text-indigo-600 dark:text-indigo-300 font-medium transition-colors whitespace-nowrap"
+                            >
+                              {playbackState.status === 'playing' ? (
+                                <Pause className="w-3.5 h-3.5" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5" />
+                              )}
+                              {playbackState.status === 'playing' ? 'Pause' : 'Resume'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSpeakMessage(msg.id, displayedText)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Replay
+                            </button>
+                            <button
+                              type="button"
+                              onClick={onStopSpeech}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-red-500 hover:bg-red-500/10 transition-colors whitespace-nowrap"
+                            >
+                              <Square className="w-3 h-3 fill-current" />
+                              Stop
+                            </button>
+                          </>
                         ) : (
-                          <Copy className="w-3.5 h-3.5" />
+                          <button
+                            type="button"
+                            onClick={() => onSpeakMessage(msg.id, displayedText)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                            Listen
+                          </button>
                         )}
-                        {copiedId === msg.id ? 'Copied' : 'Copy'}
-                      </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(msg.id, displayedText)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                        >
+                          {copiedId === msg.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          {copiedId === msg.id ? 'Copied' : 'Copy'}
+                        </button>
 
                       {isLastAssistant && (
                         <>
@@ -1010,16 +1372,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         {isSavedChat ? 'Saved' : 'Save'}
                       </button>
                     </div>
+                    )}
                   </div>
                 )}
               </div>
             );
           })}
 
-          {loading && (
+          {loading && !streamingMessageId && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] px-5 py-4 space-y-2">
               <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
-                Madhu is thinking...
+                {streamingStage || 'Madhu is thinking...'}
               </div>
               <div className="h-3 w-3/4 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
               <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />

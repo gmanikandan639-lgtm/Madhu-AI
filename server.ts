@@ -2,11 +2,13 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { createApiApp } from './server/app.ts';
+import { startDailyResearchScheduler } from './server/services/dailyResearchService.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 
 async function startServer() {
   const app = createApiApp();
+  startDailyResearchScheduler();
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {

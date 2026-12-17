@@ -21,6 +21,7 @@ export interface ChatMessageRecord {
   artifactData?: string;
   groundingJson?: string;
   liveDataJson?: string;
+  toolNotice?: string;
   createdAtMs: number;
 }
 

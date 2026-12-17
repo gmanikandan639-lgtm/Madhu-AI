@@ -3,6 +3,7 @@ import { Download, Trash2, FileText } from 'lucide-react';
 import type { SavedFileRecord } from '../services/workspaceStore';
 import {
   downloadDocx,
+  downloadPdfFromMarkdown,
   downloadPptx,
   downloadTxt,
   downloadXlsx,
@@ -25,7 +26,9 @@ export const SavedFilesView: React.FC<SavedFilesViewProps> = ({ files, onDeleteF
       if (parsed.type === 'docx') await downloadDocx(parsed);
       else if (parsed.type === 'xlsx') downloadXlsx(parsed);
       else if (parsed.type === 'pptx') await downloadPptx(parsed);
-      else downloadTxt(file.summary, `${file.name}.txt`);
+      else if (parsed.type === 'pdf') {
+        await downloadPdfFromMarkdown(parsed.title, parsed.contentMarkdown, parsed.filename);
+      } else downloadTxt(file.summary, `${file.name}.txt`);
     } catch {
       downloadTxt(file.summary || file.payloadJson, `${file.name}.txt`);
     }

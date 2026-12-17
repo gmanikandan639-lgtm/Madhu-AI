@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
-import { getFirebaseProjectInfo } from './firebaseAdmin.ts';
+import { getFirebaseProjectInfo, verifyBearerUser } from './firebaseAdmin.ts';
 import { classifyPrompt } from './classifier.ts';
 import {
   ConcurrencyLimitError,
@@ -17,11 +17,31 @@ import {
   classifyGeminiError,
   generateImageWithMadhu,
   generateMadhuResponse,
+  generateMadhuResponseStream,
   getConfiguredGeminiModels,
   translateTextWithMadhu,
   type ChatTurn,
 } from './gemini.ts';
 import { fetchLiveCricketData, isCricketApiConfigured } from './services/cricketService.ts';
+import {
+  loadVoicePreferencesFromServer,
+  saveVoicePreferencesToServer,
+  synthesizeSpeechWithGemini,
+  transcribeAudioWithGemini,
+} from './services/voiceService.ts';
+import {
+  createUserSuggestion,
+  listAllSuggestionsForAdmin,
+  listSuggestionsForUser,
+  makePublicSessionUid,
+  reviewSuggestionAsAdmin,
+  type SuggestionStatus,
+} from './services/suggestionService.ts';
+import {
+  getDailyDiscoveriesBundle,
+  runScheduledDailyResearchJob,
+} from './services/dailyResearchService.ts';
+import { getResponseMetricsSummary, recordResponseMetric } from './services/metricsService.ts';
 
 function getClientIp(req: Request): string {
   const fwd = req.headers['x-forwarded-for'];
@@ -225,8 +245,17 @@ export function createApiApp(): express.Express {
           liveCricketApiConfigured: isCricketApiConfigured(),
         },
         firebaseProjectId: firebaseInfo.projectId,
+        firebaseAdminConfigured: firebaseInfo.adminSdkConfigured,
         maxFileSizeMb: 10,
       },
+    });
+  });
+
+  app.get('/api/metrics', (_req, res) => {
+    res.json({
+      success: true,
+      message: 'Response latency and model metrics',
+      data: getResponseMetricsSummary(),
     });
   });
 
@@ -368,7 +397,8 @@ export function createApiApp(): express.Express {
           prompt || 'Analyze the attached file thoroughly.',
           parsedAttachments.length > 0,
           parsedAttachments[0]?.extension,
-          requestedMode
+          requestedMode,
+          history
         );
 
         const result = await withGeminiConcurrencySlot(() =>
@@ -381,6 +411,18 @@ export function createApiApp(): express.Express {
             actionType,
           })
         );
+
+        recordResponseMetric({
+          endpoint: '/api/chat',
+          taskType: result.taskType,
+          modelUsed: result.modelMeta?.modelUsed || 'auto',
+          streamed: false,
+          cacheHit: Boolean(result.timing?.cacheHit),
+          ttftMs: result.timing?.ttftMs ?? 0,
+          firstSentenceMs: result.timing?.firstSentenceMs ?? null,
+          totalMs: result.timing?.totalMs ?? 0,
+          status: 'ok',
+        });
 
         res.json({
           success: true,
@@ -403,10 +445,533 @@ export function createApiApp(): express.Express {
           },
         });
       } catch (err) {
+        const formatted = formatGeminiErrorMessage(err);
+        recordResponseMetric({
+          endpoint: '/api/chat',
+          taskType: 'error',
+          modelUsed: 'unknown',
+          streamed: false,
+          cacheHit: false,
+          ttftMs: 0,
+          firstSentenceMs: null,
+          totalMs: 0,
+          status: formatted.errorCode === 'TIMEOUT' ? 'timeout' : 'error',
+        });
+        sendFormattedError(res, formatted);
+      }
+    })
+  );
+
+  // Module 4: SSE Streaming Chat Endpoint
+  app.post(
+    '/api/chat/stream',
+    upload.array('files', 3),
+    asyncHandler(async (req, res) => {
+      const ip = getClientIp(req);
+      const startedAt = Date.now();
+      const body = (req.body || {}) as Record<string, unknown>;
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+      const requestedMode = typeof body.mode === 'string' ? body.mode : 'auto';
+      const preferredLanguage = typeof body.preferredLanguage === 'string' ? body.preferredLanguage : 'Auto';
+      const actionType =
+        body.actionType === 'continue' || body.actionType === 'regenerate' ? body.actionType : 'normal';
+
+      if (!prompt && (!req.files || (req.files as Express.Multer.File[]).length === 0)) {
+        res.status(400).json({
+          success: false,
+          message: 'Missing prompt or attachment',
+          error: 'Please enter a message or attach a file.',
+          retryable: false,
+          errorCode: 'MISSING_INPUT',
+        });
+        return;
+      }
+      if (prompt.length > 24000) {
+        res.status(400).json({
+          success: false,
+          message: 'Prompt too long',
+          error: 'Prompt exceeds maximum allowed length (24,000 characters).',
+          retryable: false,
+          errorCode: 'PROMPT_TOO_LONG',
+        });
+        return;
+      }
+
+      if (actionType === 'normal' && checkDuplicateRequest(ip, `stream:${requestedMode}:${prompt.slice(0, 200)}`)) {
+        res.setHeader('Retry-After', '2');
+        res.status(429).json({
+          success: false,
+          message: 'Duplicate request blocked',
+          error: 'Duplicate request detected. Please wait a moment before sending again.',
+          retryable: true,
+          errorCode: 'DUPLICATE_REQUEST',
+          retryAfterSec: 2,
+        });
+        return;
+      }
+
+      const quota = checkAndConsumePublicQuota(ip);
+      if (!quota.allowed) {
+        if (quota.retryAfterSec) {
+          res.setHeader('Retry-After', String(quota.retryAfterSec));
+        }
+        res.status(429).json({
+          success: false,
+          message: 'Usage limit reached',
+          error: quota.reason || 'Rate limit exceeded.',
+          retryable: true,
+          errorCode: 'PUBLIC_QUOTA_EXCEEDED',
+          ...(quota.retryAfterSec ? { retryAfterSec: quota.retryAfterSec } : {}),
+        });
+        return;
+      }
+
+      let history: ChatTurn[] = [];
+      if (typeof body.history === 'string') {
+        try {
+          const parsed = JSON.parse(body.history);
+          if (Array.isArray(parsed)) {
+            history = parsed
+              .filter(
+                (t): t is ChatTurn =>
+                  Boolean(t) &&
+                  (t.role === 'user' || t.role === 'assistant') &&
+                  typeof t.content === 'string'
+              )
+              .slice(-10);
+          }
+        } catch {
+          history = [];
+        }
+      } else if (Array.isArray(body.history)) {
+        history = (body.history as unknown[])
+          .filter(
+            (t): t is ChatTurn =>
+              Boolean(t) &&
+              typeof t === 'object' &&
+              ((t as ChatTurn).role === 'user' || (t as ChatTurn).role === 'assistant') &&
+              typeof (t as ChatTurn).content === 'string'
+          )
+          .slice(-10);
+      }
+
+      const uploadedFiles = (req.files as Express.Multer.File[] | undefined) ?? [];
+      const parsedAttachments: ParsedAttachment[] = [];
+      for (const file of uploadedFiles) {
+        const parsed = await parseUploadedBuffer(file.buffer, file.originalname, file.mimetype);
+        parsedAttachments.push(parsed);
+      }
+
+      const classification = classifyPrompt(
+        prompt || 'Analyze the attached file thoroughly.',
+        parsedAttachments.length > 0,
+        parsedAttachments[0]?.extension,
+        requestedMode,
+        history
+      );
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      if (typeof (res as { flushHeaders?: () => void }).flushHeaders === 'function') {
+        (res as { flushHeaders: () => void }).flushHeaders();
+      }
+
+      const writeEvent = (event: string, payload: unknown) => {
+        if (res.writableEnded) return;
+        res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      let clientClosed = false;
+      req.on('close', () => {
+        clientClosed = true;
+      });
+
+      try {
+        await withGeminiConcurrencySlot(async () => {
+          const gen = generateMadhuResponseStream({
+            prompt: prompt || 'Please analyze the attached file and summarize key insights.',
+            history,
+            attachments: parsedAttachments,
+            classification,
+            preferredLanguage,
+            actionType,
+          });
+
+          for await (const ev of gen) {
+            if (clientClosed) break;
+            if (ev.type === 'status') {
+              writeEvent('status', { stage: ev.stage });
+            } else if (ev.type === 'chunk') {
+              writeEvent('chunk', { delta: ev.delta });
+            } else if (ev.type === 'done') {
+              recordResponseMetric({
+                endpoint: '/api/chat/stream',
+                taskType: ev.result.taskType,
+                modelUsed: ev.result.modelMeta?.modelUsed || 'auto',
+                streamed: true,
+                cacheHit: Boolean(ev.result.timing?.cacheHit),
+                ttftMs: ev.result.timing?.ttftMs ?? Date.now() - startedAt,
+                firstSentenceMs: ev.result.timing?.firstSentenceMs ?? null,
+                totalMs: ev.result.timing?.totalMs ?? Date.now() - startedAt,
+                status: 'ok',
+              });
+              writeEvent('done', {
+                ...ev.result,
+                attachments: parsedAttachments.map((a) => ({
+                  filename: a.filename,
+                  extension: a.extension,
+                  sizeBytes: a.sizeBytes,
+                  summaryInfo: a.summaryInfo,
+                })),
+                usage: {
+                  dailyUsed: quota.dailyUsed,
+                  dailyLimit: quota.dailyLimit,
+                  remainingDaily: quota.remainingDaily,
+                  isGuest: false,
+                  unlimited: quota.unlimited,
+                },
+              });
+            }
+          }
+        });
+      } catch (err) {
+        const formatted = formatGeminiErrorMessage(err);
+        recordResponseMetric({
+          endpoint: '/api/chat/stream',
+          taskType: classification.taskType,
+          modelUsed: 'unknown',
+          streamed: true,
+          cacheHit: false,
+          ttftMs: 0,
+          firstSentenceMs: null,
+          totalMs: Date.now() - startedAt,
+          status: formatted.errorCode === 'TIMEOUT' ? 'timeout' : 'error',
+        });
+        writeEvent('error', {
+          message: formatted.error,
+          retryable: formatted.retryable,
+          errorCode: formatted.errorCode,
+          retryAfterSec: formatted.retryAfterSec,
+        });
+      } finally {
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }
+    })
+  );
+
+  // Module 1: Complete Voice Assistant Endpoints
+  app.post(
+    '/api/voice/transcribe',
+    upload.single('audio'),
+    asyncHandler(async (req, res) => {
+      const ip = getClientIp(req);
+      try {
+        if (!req.file) {
+          res.status(400).json({
+            success: false,
+            message: 'Missing audio recording',
+            error: 'No audio recording uploaded for transcription.',
+            retryable: false,
+            errorCode: 'MISSING_AUDIO',
+          });
+          return;
+        }
+        const quota = checkAndConsumePublicQuota(ip);
+        if (!quota.allowed) {
+          res.status(429).json({
+            success: false,
+            message: 'Usage limit reached',
+            error: quota.reason || 'Rate limit exceeded.',
+            retryable: true,
+            errorCode: 'PUBLIC_QUOTA_EXCEEDED',
+          });
+          return;
+        }
+        const languageHint = typeof req.body?.languageHint === 'string' ? req.body.languageHint : 'auto';
+        const out = await withGeminiConcurrencySlot(() =>
+          transcribeAudioWithGemini({
+            audioBuffer: req.file!.buffer,
+            mimeType: req.file!.mimetype,
+            languageHint,
+          })
+        );
+        res.json({
+          success: true,
+          message: 'Audio transcribed successfully',
+          data: out,
+        });
+      } catch (err) {
         sendFormattedError(res, formatGeminiErrorMessage(err));
       }
     })
   );
+
+  app.post(
+    '/api/voice/tts',
+    asyncHandler(async (req, res) => {
+      try {
+        const { text, language, voice } = (req.body || {}) as {
+          text?: string;
+          language?: string;
+          voice?: string;
+        };
+        if (!text || typeof text !== 'string' || !text.trim()) {
+          res.status(400).json({
+            success: false,
+            message: 'Missing text for speech',
+            error: 'Please provide text to synthesize.',
+            retryable: false,
+            errorCode: 'INVALID_REQUEST',
+          });
+          return;
+        }
+        const out = await withGeminiConcurrencySlot(() =>
+          synthesizeSpeechWithGemini({ text, language, voice })
+        );
+        res.json({
+          success: true,
+          message: out.available ? 'Speech generated' : out.message || 'Fallback recommended',
+          data: out,
+        });
+      } catch (err) {
+        sendFormattedError(res, formatGeminiErrorMessage(err));
+      }
+    })
+  );
+
+  app.get(
+    '/api/voice/preferences',
+    asyncHandler(async (req, res) => {
+      const user = await verifyBearerUser(req.headers.authorization);
+      if (!user) {
+        res.status(401).json({
+          success: false,
+          message: 'Authentication required',
+          error: 'Sign in with a verified account to load cloud voice preferences.',
+          errorCode: 'UNAUTHORIZED',
+        });
+        return;
+      }
+      const prefs = await loadVoicePreferencesFromServer(user.uid);
+      res.json({
+        success: true,
+        message: 'Voice preferences fetched',
+        data: { preferences: prefs },
+      });
+    })
+  );
+
+  app.post(
+    '/api/voice/preferences',
+    asyncHandler(async (req, res) => {
+      const user = await verifyBearerUser(req.headers.authorization);
+      if (!user || !user.emailVerified) {
+        res.status(401).json({
+          success: false,
+          message: 'Verified account required',
+          error: 'Sign in with a verified account to sync voice preferences to Firestore.',
+          errorCode: 'UNAUTHORIZED',
+        });
+        return;
+      }
+      const body = (req.body || {}) as Record<string, unknown>;
+      const result = await saveVoicePreferencesToServer(user.uid, body);
+      res.json({
+        success: true,
+        message: result.savedToFirestore
+          ? 'Voice preferences saved in Firestore'
+          : 'Voice preferences validated',
+        data: result,
+      });
+    })
+  );
+
+  // Module 2: User Suggestions & Continuous Improvement
+  app.post(
+    '/api/suggestions',
+    asyncHandler(async (req, res) => {
+      const ip = getClientIp(req);
+      const user = await verifyBearerUser(req.headers.authorization);
+      const body = (req.body || {}) as { suggestion?: unknown };
+      const suggestionText = typeof body.suggestion === 'string' ? body.suggestion.trim() : '';
+
+      if (suggestionText.length < 3 || suggestionText.length > 2000) {
+        res.status(400).json({
+          success: false,
+          message: 'Invalid suggestion',
+          error: 'Please enter a suggestion between 3 and 2,000 characters.',
+          retryable: false,
+          errorCode: 'INVALID_REQUEST',
+        });
+        return;
+      }
+
+      const uid = user?.uid || makePublicSessionUid(ip);
+      const created = await createUserSuggestion({
+        uid,
+        userEmail: user?.email || undefined,
+        suggestion: suggestionText,
+      });
+
+      res.json({
+        success: true,
+        message: 'Thank you! Your suggestion has been categorized and submitted for review.',
+        data: created,
+      });
+    })
+  );
+
+  app.get(
+    '/api/suggestions/mine',
+    asyncHandler(async (req, res) => {
+      const ip = getClientIp(req);
+      const user = await verifyBearerUser(req.headers.authorization);
+      const uid = user?.uid || makePublicSessionUid(ip);
+      const items = await listSuggestionsForUser(uid);
+      res.json({
+        success: true,
+        message: 'Your submitted suggestions loaded',
+        data: { items, authenticated: Boolean(user) },
+      });
+    })
+  );
+
+  app.get(
+    '/api/admin/suggestions',
+    asyncHandler(async (req, res) => {
+      const user = await verifyBearerUser(req.headers.authorization);
+      if (!user) {
+        res.status(401).json({
+          success: false,
+          message: 'Authentication required',
+          error: 'Administrator sign-in required.',
+          errorCode: 'UNAUTHORIZED',
+        });
+        return;
+      }
+      if (!user.isAdmin) {
+        res.status(403).json({
+          success: false,
+          message: 'Administrator permission required',
+          error: 'Only administrators may review all user suggestions.',
+          errorCode: 'FORBIDDEN',
+        });
+        return;
+      }
+      const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+      const items = await listAllSuggestionsForAdmin(status);
+      res.json({
+        success: true,
+        message: 'Admin suggestion queue fetched',
+        data: { items },
+      });
+    })
+  );
+
+  app.patch(
+    '/api/admin/suggestions/:id',
+    asyncHandler(async (req, res) => {
+      const user = await verifyBearerUser(req.headers.authorization);
+      if (!user) {
+        res.status(401).json({
+          success: false,
+          message: 'Authentication required',
+          error: 'Administrator sign-in required.',
+          errorCode: 'UNAUTHORIZED',
+        });
+        return;
+      }
+      if (!user.isAdmin) {
+        res.status(403).json({
+          success: false,
+          message: 'Administrator permission required',
+          error: 'Only administrators may moderate suggestions.',
+          errorCode: 'FORBIDDEN',
+        });
+        return;
+      }
+      const id = String(req.params.id || '').trim();
+      const body = (req.body || {}) as {
+        status?: SuggestionStatus;
+        adminNote?: string;
+        approvedRoutingHint?: string;
+      };
+      if (!body.status || !['pending', 'approved', 'rejected', 'implemented'].includes(body.status)) {
+        res.status(400).json({
+          success: false,
+          message: 'Invalid status',
+          error: 'Status must be pending, approved, rejected, or implemented.',
+          errorCode: 'INVALID_REQUEST',
+        });
+        return;
+      }
+      const updated = await reviewSuggestionAsAdmin({
+        id,
+        status: body.status,
+        adminNote: body.adminNote,
+        approvedRoutingHint: body.approvedRoutingHint,
+        reviewedBy: user.email || user.uid,
+      });
+      if (!updated) {
+        res.status(404).json({
+          success: false,
+          message: 'Suggestion not found',
+          error: 'No suggestion exists with that ID.',
+          errorCode: 'NOT_FOUND',
+        });
+        return;
+      }
+      res.json({
+        success: true,
+        message: `Suggestion marked as ${updated.status}`,
+        data: { item: updated },
+      });
+    })
+  );
+
+  // Module 3: Daily Internet Knowledge & Research
+  app.get(
+    '/api/discoveries',
+    asyncHandler(async (_req, res) => {
+      const bundle = await getDailyDiscoveriesBundle();
+      res.json({
+        success: true,
+        message: 'Daily discoveries loaded',
+        data: bundle,
+      });
+    })
+  );
+
+  const handleDailyResearchRun = asyncHandler(async (req, res) => {
+    const cronSecret = (process.env.CRON_SECRET || '').trim();
+    const authHeader = req.headers.authorization || '';
+    const bearerCronOk = Boolean(cronSecret && authHeader === `Bearer ${cronSecret}`);
+    const user = bearerCronOk ? null : await verifyBearerUser(authHeader);
+
+    if (!bearerCronOk && (!user || !user.isAdmin)) {
+      res.status(user ? 403 : 401).json({
+        success: false,
+        message: 'Administrator or cron authorization required',
+        error: 'Only scheduled jobs or verified administrators may trigger daily research.',
+        errorCode: user ? 'FORBIDDEN' : 'UNAUTHORIZED',
+      });
+      return;
+    }
+
+    const bundle = await runScheduledDailyResearchJob();
+    res.json({
+      success: true,
+      message: `Daily research run completed (${bundle.items.length} verified items).`,
+      data: bundle,
+    });
+  });
+
+  app.get('/api/cron/daily-research', handleDailyResearchRun);
+  app.post('/api/cron/daily-research', handleDailyResearchRun);
 
   app.post(
     '/api/translate',

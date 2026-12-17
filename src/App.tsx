@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { SpeedInsights } from '@vercel/speed-insights/react';
-import { Menu, Moon, Sun } from 'lucide-react';
+import { Menu, Moon, Sun, Volume2, VolumeX } from 'lucide-react';
 import {
   clearAllWorkspaceData,
   createChatSession,
@@ -22,10 +22,22 @@ import {
   fetchHealthApi,
   fetchServerUsage,
   sendChatRequest,
+  sendChatStreamRequest,
+  type ChatApiResponse,
   type GroundingPayload,
   type LiveDataBundle,
   type UsageInfo,
 } from './services/apiClient';
+import { isVerifiedAdminUser, subscribeToAuth } from './services/firebase';
+import {
+  loadLocalVoicePreferences,
+  loadVoicePreferencesFromCloud,
+  MadhuVoiceSpeaker,
+  saveVoicePreferences,
+  splitIntoSpeakableSentences,
+  type VoicePlaybackState,
+  type VoicePreferences,
+} from './services/voiceService';
 import type { GeneratedArtifactSpec } from './services/documentGenerator';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Sidebar, type WorkspaceSection } from './components/Sidebar';
@@ -37,6 +49,8 @@ import {
 import { PdfToolsView } from './components/PdfToolsView';
 import { ImageCreatorView } from './components/ImageCreatorView';
 import { SavedFilesView } from './components/SavedFilesView';
+import { DailyDiscoveriesView } from './components/DailyDiscoveriesView';
+import { SuggestionsFeedbackView } from './components/SuggestionsFeedbackView';
 import { SettingsAndAdminView } from './components/SettingsAndAdminView';
 
 interface SendMessageParams {
@@ -45,6 +59,14 @@ interface SendMessageParams {
   mode: string;
   actionType?: 'normal' | 'continue' | 'regenerate';
   editIndex?: number;
+}
+
+interface AuthUserSummary {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  emailVerified: boolean;
+  isAdmin: boolean;
 }
 
 function MainApp() {
@@ -65,13 +87,43 @@ function MainApp() {
   const [maxFileSizeMb, setMaxFileSizeMb] = useState(10);
   const [usage, setUsage] = useState<UsageInfo | null>(null);
 
+  const [authUser, setAuthUser] = useState<AuthUserSummary | null>(null);
+  const [voicePrefs, setVoicePrefs] = useState<VoicePreferences>(() =>
+    loadLocalVoicePreferences()
+  );
+  const [playbackState, setPlaybackState] = useState<VoicePlaybackState>({
+    messageId: null,
+    status: 'idle',
+    sentences: [],
+    activeSentenceIndex: -1,
+    error: null,
+  });
+
   const [loading, setLoading] = useState(false);
+  const [streamingStage, setStreamingStage] = useState<string | null>(null);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [chatError, setChatError] = useState<ChatErrorState | null>(null);
   const [clearInputSignal, setClearInputSignal] = useState(0);
+  const [pendingTopicPrompt, setPendingTopicPrompt] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
   const lastFailedParamsRef = useRef<SendMessageParams | null>(null);
+  const voiceSpeakerRef = useRef<MadhuVoiceSpeaker | null>(null);
+  const voicePrefsRef = useRef<VoicePreferences>(voicePrefs);
+
+  useEffect(() => {
+    voicePrefsRef.current = voicePrefs;
+  }, [voicePrefs]);
+
+  useEffect(() => {
+    const speaker = new MadhuVoiceSpeaker((next) => setPlaybackState(next));
+    voiceSpeakerRef.current = speaker;
+    return () => {
+      speaker.stop();
+      voiceSpeakerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -102,6 +154,26 @@ function MainApp() {
       document.removeEventListener('contextmenu', handleContextMenu, true);
       document.removeEventListener('keydown', handleKeyDown, true);
     };
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToAuth((user) => {
+      if (user) {
+        setAuthUser({
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+          emailVerified: user.emailVerified,
+          isAdmin: isVerifiedAdminUser(user),
+        });
+        void loadVoicePreferencesFromCloud().then((merged) => {
+          setVoicePrefs(merged);
+        });
+      } else {
+        setAuthUser(null);
+      }
+    });
+    return unsubscribe;
   }, []);
 
   useEffect(() => {
@@ -144,7 +216,46 @@ function MainApp() {
     localStorage.setItem('madhu_lang', lang);
   };
 
+  const handleUpdateVoicePrefs = useCallback((next: VoicePreferences) => {
+    setVoicePrefs(next);
+    if (!next.voiceOutputEnabled) {
+      voiceSpeakerRef.current?.stop();
+    }
+    void saveVoicePreferences(next);
+  }, []);
+
+  const handleToggleVoiceMode = useCallback(() => {
+    const nextEnabled = !voicePrefsRef.current.voiceOutputEnabled;
+    const updated: VoicePreferences = {
+      ...voicePrefsRef.current,
+      voiceOutputEnabled: nextEnabled,
+      autoReadResponses: true,
+    };
+    setVoicePrefs(updated);
+    if (!nextEnabled) {
+      voiceSpeakerRef.current?.stop();
+    }
+    void saveVoicePreferences(updated);
+  }, []);
+
+  const handleSpeakMessage = useCallback((msgId: string, text: string) => {
+    voiceSpeakerRef.current?.startMessage(msgId, text, voicePrefsRef.current, false);
+  }, []);
+
+  const handlePauseSpeech = useCallback(() => {
+    voiceSpeakerRef.current?.pause();
+  }, []);
+
+  const handleResumeSpeech = useCallback(() => {
+    voiceSpeakerRef.current?.resume();
+  }, []);
+
+  const handleStopSpeech = useCallback(() => {
+    voiceSpeakerRef.current?.stop();
+  }, []);
+
   const handleClearLocalData = () => {
+    voiceSpeakerRef.current?.stop();
     clearAllWorkspaceData();
     setChats([]);
     setActiveChatId(null);
@@ -155,6 +266,7 @@ function MainApp() {
   };
 
   const handleNewChat = () => {
+    voiceSpeakerRef.current?.stop();
     setActiveSection('chat');
     setActiveChatId(null);
     setMessages([]);
@@ -163,6 +275,7 @@ function MainApp() {
   };
 
   const handleSelectChat = async (chatId: string) => {
+    voiceSpeakerRef.current?.stop();
     setActiveSection('chat');
     setActiveChatId(chatId);
     setChatError(null);
@@ -205,6 +318,7 @@ function MainApp() {
             artifactType: m.artifactType,
             artifactName: m.artifactName,
             artifact: parsedArtifact,
+            toolNotice: m.toolNotice,
             grounding: parsedGrounding,
             liveData: parsedLiveData,
             createdAtMs: m.createdAtMs,
@@ -246,6 +360,10 @@ function MainApp() {
       inFlightRef.current = true;
       setChatError(null);
       setLoading(true);
+      setStreamingStage('Routing your request...');
+      setStreamingMessageId(null);
+      voiceSpeakerRef.current?.stop();
+
       const controller = new AbortController();
       abortRef.current = controller;
 
@@ -280,26 +398,120 @@ function MainApp() {
         isContinue || params.actionType === 'regenerate' ? baseMessages : [...baseMessages, userMsg];
       setMessages(workingMessages);
 
+      const continuePrevMsg =
+        isContinue && workingMessages[workingMessages.length - 1]?.role === 'assistant'
+          ? workingMessages[workingMessages.length - 1]
+          : null;
+      const assistantMsgId = continuePrevMsg ? continuePrevMsg.id : makeSafeId('msg');
+      const continuePrefix = continuePrevMsg ? `${continuePrevMsg.content}\n\n` : '';
+
+      let streamedText = '';
+      let streamBubbleMounted = false;
+      let progressiveVoiceStarted = false;
+      let spokenSentenceCount = 0;
+
       try {
         const historyPayload = workingMessages.slice(-10).map((m) => ({
           role: m.role,
           content: m.content,
         }));
 
-        const res = await sendChatRequest({
-          prompt: userMsg.content,
-          history: historyPayload,
-          files: params.files,
-          mode: params.mode,
-          preferredLanguage,
-          actionType: params.actionType,
-          signal: controller.signal,
-        });
+        let res: ChatApiResponse;
+        try {
+          res = await sendChatStreamRequest({
+            prompt: userMsg.content,
+            history: historyPayload,
+            files: params.files,
+            mode: params.mode,
+            preferredLanguage,
+            actionType: params.actionType,
+            signal: controller.signal,
+            onStatus: (stage) => {
+              setStreamingStage(stage);
+            },
+            onChunk: (delta) => {
+              streamedText += delta;
+              if (!streamBubbleMounted) {
+                streamBubbleMounted = true;
+                setStreamingMessageId(assistantMsgId);
+              }
+
+              setMessages(() => {
+                if (continuePrevMsg) {
+                  return [
+                    ...workingMessages.slice(0, -1),
+                    {
+                      ...continuePrevMsg,
+                      content: `${continuePrefix}${streamedText}`,
+                    },
+                  ];
+                }
+                const draftAssistant: UiChatMessage = {
+                  id: assistantMsgId,
+                  role: 'assistant',
+                  content: streamedText,
+                  taskType: params.mode || 'chat',
+                  taskLabel: 'Streaming',
+                  feedback: 'none',
+                  artifactType: 'none',
+                  createdAtMs: Date.now(),
+                };
+                return [...workingMessages, draftAssistant];
+              });
+
+              const currentVoice = voicePrefsRef.current;
+              if (
+                currentVoice.voiceOutputEnabled &&
+                currentVoice.autoReadResponses &&
+                !isContinue
+              ) {
+                const segs = splitIntoSpeakableSentences(streamedText);
+                const endsCleanly = /[.!?।\n]\s*$/.test(streamedText);
+                const readyCount = endsCleanly ? segs.length : Math.max(0, segs.length - 1);
+                if (readyCount > spokenSentenceCount) {
+                  const newlyCompleted = segs.slice(spokenSentenceCount, readyCount);
+                  spokenSentenceCount = readyCount;
+                  if (!progressiveVoiceStarted) {
+                    progressiveVoiceStarted = true;
+                    voiceSpeakerRef.current?.startMessage(
+                      assistantMsgId,
+                      newlyCompleted.join(' '),
+                      currentVoice,
+                      true
+                    );
+                  } else {
+                    voiceSpeakerRef.current?.appendStreamingSentences(
+                      assistantMsgId,
+                      newlyCompleted
+                    );
+                  }
+                }
+              }
+            },
+          });
+        } catch (streamErr) {
+          if (
+            !streamBubbleMounted &&
+            streamErr instanceof ApiRequestError &&
+            streamErr.status === 404
+          ) {
+            res = await sendChatRequest({
+              prompt: userMsg.content,
+              history: historyPayload,
+              files: params.files,
+              mode: params.mode,
+              preferredLanguage,
+              actionType: params.actionType,
+              signal: controller.signal,
+            });
+          } else {
+            throw streamErr;
+          }
+        }
 
         setUsage(res.usage);
         lastFailedParamsRef.current = null;
 
-        const assistantMsgId = makeSafeId('msg');
         const assistantMsg: UiChatMessage = {
           id: assistantMsgId,
           role: 'assistant',
@@ -307,33 +519,60 @@ function MainApp() {
           taskType: res.taskType,
           taskLabel: res.taskLabel,
           feedback: 'none',
-          artifactType: res.artifact ? res.artifact.type : 'none',
+          artifactType: res.artifact ? res.artifact.type : res.generatedImage ? 'image' : 'none',
           artifactName: res.artifact ? res.artifact.filename : undefined,
           artifact: res.artifact,
+          generatedImage: res.generatedImage,
+          toolNotice: res.toolNotice,
+          clarificationRequested: res.clarificationRequested,
           modelMeta: res.modelMeta,
           grounding: res.grounding,
           liveData: res.liveData,
+          timing: res.timing,
           createdAtMs: Date.now(),
         };
 
         let nextMessages: UiChatMessage[];
-        if (isContinue && workingMessages[workingMessages.length - 1]?.role === 'assistant') {
-          const prev = workingMessages[workingMessages.length - 1];
-          const mergedContent = `${prev.content}\n\n${res.replyMarkdown}`;
+        if (continuePrevMsg) {
+          const mergedContent = `${continuePrefix}${res.replyMarkdown}`;
           nextMessages = [
             ...workingMessages.slice(0, -1),
             {
-              ...prev,
+              ...continuePrevMsg,
               content: mergedContent,
-              modelMeta: res.modelMeta ?? prev.modelMeta,
-              grounding: res.grounding ?? prev.grounding,
-              liveData: res.liveData ?? prev.liveData,
+              modelMeta: res.modelMeta ?? continuePrevMsg.modelMeta,
+              grounding: res.grounding ?? continuePrevMsg.grounding,
+              liveData: res.liveData ?? continuePrevMsg.liveData,
+              toolNotice: res.toolNotice ?? continuePrevMsg.toolNotice,
+              timing: res.timing ?? continuePrevMsg.timing,
             },
           ];
         } else {
           nextMessages = [...workingMessages, assistantMsg];
         }
         setMessages(nextMessages);
+
+        // Finalize or start voice read-aloud if Voice Mode is enabled
+        const finalVoice = voicePrefsRef.current;
+        if (finalVoice.voiceOutputEnabled && finalVoice.autoReadResponses && res.replyMarkdown) {
+          if (progressiveVoiceStarted && !isContinue) {
+            const finalSegs = splitIntoSpeakableSentences(res.replyMarkdown);
+            if (finalSegs.length > spokenSentenceCount) {
+              voiceSpeakerRef.current?.appendStreamingSentences(
+                assistantMsgId,
+                finalSegs.slice(spokenSentenceCount)
+              );
+            }
+            voiceSpeakerRef.current?.finishStreaming(assistantMsgId);
+          } else {
+            voiceSpeakerRef.current?.startMessage(
+              assistantMsgId,
+              res.replyMarkdown,
+              finalVoice,
+              false
+            );
+          }
+        }
 
         let currentCid = activeChatId;
         if (!currentCid) {
@@ -371,7 +610,7 @@ function MainApp() {
           id: assistantMsg.id,
           chatId: currentCid,
           role: 'assistant',
-          content: assistantMsg.content,
+          content: continuePrevMsg ? `${continuePrefix}${res.replyMarkdown}` : assistantMsg.content,
           taskType: assistantMsg.taskType,
           taskLabel: assistantMsg.taskLabel,
           feedback: 'none',
@@ -380,12 +619,15 @@ function MainApp() {
           artifactData: artifactJson,
           groundingJson,
           liveDataJson,
+          toolNotice: res.toolNotice,
         });
 
         setClearInputSignal((n) => n + 1);
         return true;
       } catch (err) {
-        // Restore pre-failure conversation state so no duplicate user bubbles remain
+        if (progressiveVoiceStarted) {
+          voiceSpeakerRef.current?.stop();
+        }
         setMessages(previousMessagesSnapshot);
 
         if ((err as Error).name !== 'AbortError') {
@@ -403,12 +645,33 @@ function MainApp() {
         return false;
       } finally {
         setLoading(false);
+        setStreamingStage(null);
+        setStreamingMessageId(null);
         abortRef.current = null;
         inFlightRef.current = false;
       }
     },
     [activeChatId, messages, preferredLanguage]
   );
+
+  useEffect(() => {
+    if (
+      activeSection === 'chat' &&
+      pendingTopicPrompt &&
+      messages.length === 0 &&
+      !activeChatId &&
+      !inFlightRef.current
+    ) {
+      const promptToRun = pendingTopicPrompt;
+      setPendingTopicPrompt(null);
+      void handleSendMessage({
+        prompt: promptToRun,
+        files: [],
+        mode: 'auto',
+        actionType: 'normal',
+      });
+    }
+  }, [activeChatId, activeSection, handleSendMessage, messages.length, pendingTopicPrompt]);
 
   const handleRetryLastRequest = useCallback(async () => {
     const failed = lastFailedParamsRef.current;
@@ -459,12 +722,14 @@ function MainApp() {
 
   const sectionTitleMap: Record<WorkspaceSection, string> = {
     chat: 'Assistant',
+    daily_discoveries: 'Daily Discoveries',
     writing: 'Writing Studio',
     excel: 'Excel Expert',
     reports: 'Reports',
     pdf_tools: 'PDF Tools',
     image_creator: 'Image Creator',
     saved_files: 'Saved Documents',
+    suggestions: 'Suggestions',
     settings: 'Settings',
   };
 
@@ -539,6 +804,31 @@ function MainApp() {
 
             <button
               type="button"
+              onClick={handleToggleVoiceMode}
+              aria-label={voicePrefs.voiceOutputEnabled ? 'Disable voice mode' : 'Enable voice mode'}
+              title={
+                voicePrefs.voiceOutputEnabled
+                  ? 'Voice Mode On (Auto-reads replies aloud)'
+                  : 'Text Mode (Click to enable Voice Mode)'
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                voicePrefs.voiceOutputEnabled
+                  ? 'border-indigo-500/60 bg-indigo-600/12 text-indigo-600 dark:text-indigo-300'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              {voicePrefs.voiceOutputEnabled ? (
+                <Volume2 className="w-3.5 h-3.5" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden md:inline">
+                {voicePrefs.voiceOutputEnabled ? 'Voice On' : 'Voice Off'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => handleToggleTheme(theme === 'dark' ? 'light' : 'dark')}
               aria-label="Toggle color theme"
               className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
@@ -552,23 +842,50 @@ function MainApp() {
           <ChatWorkspace
             messages={messages}
             loading={loading}
+            streamingStage={streamingStage}
+            streamingMessageId={streamingMessageId}
             error={chatError}
             activePreset={chatPreset}
             preferredLanguage={preferredLanguage}
             isSavedChat={activeChatSaved}
             clearInputSignal={clearInputSignal}
+            voicePrefs={voicePrefs}
+            playbackState={playbackState}
+            onToggleVoiceMode={handleToggleVoiceMode}
+            onSpeakMessage={handleSpeakMessage}
+            onPauseSpeech={handlePauseSpeech}
+            onResumeSpeech={handleResumeSpeech}
+            onStopSpeech={handleStopSpeech}
             onSendMessage={handleSendMessage}
             onRetryLastRequest={handleRetryLastRequest}
             onDismissError={() => setChatError(null)}
             onCancelGeneration={() => {
               abortRef.current?.abort();
+              voiceSpeakerRef.current?.stop();
               setLoading(false);
+              setStreamingStage(null);
+              setStreamingMessageId(null);
               inFlightRef.current = false;
             }}
             onFeedback={handleFeedback}
             onToggleSaveChat={handleToggleSaveChat}
             onNavigateSection={setActiveSection}
             onSaveArtifactToFiles={handleSaveArtifactToFiles}
+          />
+        )}
+
+        {activeSection === 'daily_discoveries' && (
+          <DailyDiscoveriesView
+            isAdmin={Boolean(authUser?.isAdmin)}
+            onAskAboutTopic={(topicPrompt) => {
+              voiceSpeakerRef.current?.stop();
+              setActiveChatId(null);
+              setMessages([]);
+              setChatError(null);
+              lastFailedParamsRef.current = null;
+              setPendingTopicPrompt(topicPrompt);
+              setActiveSection('chat');
+            }}
           />
         )}
 
@@ -595,15 +912,26 @@ function MainApp() {
           <SavedFilesView files={savedFiles} onDeleteFile={handleDeleteSavedFile} />
         )}
 
+        {activeSection === 'suggestions' && (
+          <SuggestionsFeedbackView
+            isAuthenticated={Boolean(authUser)}
+            isVerifiedAdmin={Boolean(authUser?.isAdmin)}
+            userEmail={authUser?.email ?? null}
+          />
+        )}
+
         {activeSection === 'settings' && (
           <SettingsAndAdminView
             theme={theme}
             onToggleTheme={handleToggleTheme}
             preferredLanguage={preferredLanguage}
             onChangeLanguage={handleChangeLanguage}
+            voicePrefs={voicePrefs}
+            onUpdateVoicePrefs={handleUpdateVoicePrefs}
             usage={usage}
             maxFileSizeMb={maxFileSizeMb}
             onClearLocalData={handleClearLocalData}
+            authUser={authUser}
           />
         )}
 

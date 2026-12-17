@@ -15,17 +15,21 @@ import {
   X,
   Pencil,
   Check,
+  Compass,
+  MessageSquarePlus,
 } from 'lucide-react';
 import type { ChatSessionRecord } from '../services/workspaceStore';
 
 export type WorkspaceSection =
   | 'chat'
+  | 'daily_discoveries'
   | 'writing'
   | 'excel'
   | 'reports'
   | 'pdf_tools'
   | 'image_creator'
   | 'saved_files'
+  | 'suggestions'
   | 'settings';
 
 interface SidebarProps {
@@ -65,12 +69,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   );
 
   const navItems: Array<{ id: WorkspaceSection; label: string; icon: React.ReactNode }> = [
+    { id: 'daily_discoveries', label: 'Daily Discoveries', icon: <Compass className="w-4 h-4 shrink-0" /> },
     { id: 'saved_files', label: 'Saved Documents', icon: <FolderOpen className="w-4 h-4 shrink-0" /> },
     { id: 'writing', label: 'Writing', icon: <PenTool className="w-4 h-4 shrink-0" /> },
     { id: 'excel', label: 'Excel', icon: <Table2 className="w-4 h-4 shrink-0" /> },
     { id: 'reports', label: 'Reports', icon: <FileText className="w-4 h-4 shrink-0" /> },
     { id: 'pdf_tools', label: 'PDF Tools', icon: <FileEdit className="w-4 h-4 shrink-0" /> },
     { id: 'image_creator', label: 'Image Creator', icon: <ImageIcon className="w-4 h-4 shrink-0" /> },
+    { id: 'suggestions', label: 'Suggestions', icon: <MessageSquarePlus className="w-4 h-4 shrink-0" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4 shrink-0" /> },
   ];
 

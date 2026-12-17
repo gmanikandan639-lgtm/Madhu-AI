@@ -18,6 +18,8 @@ import {
   runGoogleSearchGroundedQuery,
   type GroundingPayload,
 } from './services/webSearchService.ts';
+import { getCachedValue, setCachedValue } from './services/cache.ts';
+import { getApprovedBehaviorGuidance } from './services/suggestionService.ts';
 
 let cachedAiClient: GoogleGenAI | null = null;
 let cachedAiKey: string | undefined;
@@ -161,7 +163,25 @@ export interface GeneratedPptxSpec {
   }>;
 }
 
-export type GeneratedArtifactSpec = GeneratedDocxSpec | GeneratedXlsxSpec | GeneratedPptxSpec;
+export interface GeneratedPdfSpec {
+  type: 'pdf';
+  filename: string;
+  title: string;
+  contentMarkdown: string;
+}
+
+export type GeneratedArtifactSpec =
+  | GeneratedDocxSpec
+  | GeneratedXlsxSpec
+  | GeneratedPptxSpec
+  | GeneratedPdfSpec;
+
+export interface GeneratedImagePayload {
+  dataUrl: string;
+  prompt: string;
+  aspectRatio: string;
+  modelUsed?: string;
+}
 
 export interface ModelExecutionMeta {
   primaryModel: string;
@@ -177,15 +197,27 @@ export interface LiveDataBundle {
   cricketNotice?: string;
 }
 
+export interface ResponseTimingMeta {
+  ttftMs: number;
+  firstSentenceMs: number | null;
+  totalMs: number;
+  cacheHit: boolean;
+  streamed: boolean;
+}
+
 export interface MadhuChatResult {
   taskType: MadhuTaskType;
   taskLabel: string;
   replyMarkdown: string;
   suggestedTitle: string;
   artifact?: GeneratedArtifactSpec;
+  generatedImage?: GeneratedImagePayload;
+  toolNotice?: string;
+  clarificationRequested?: boolean;
   modelMeta?: ModelExecutionMeta;
   grounding?: GroundingPayload;
   liveData?: LiveDataBundle;
+  timing?: ResponseTimingMeta;
 }
 
 const MADHU_CORE_PERSONA = `You are MADHU – Super Intelligent Assistant ("One Assistant. Every Solution.").
@@ -582,6 +614,60 @@ export async function generateTextResilient(
   });
 }
 
+function isCacheEligibleChat(params: {
+  prompt: string;
+  history: ChatTurn[];
+  attachments: ParsedAttachment[];
+  classification: TaskClassification;
+  actionType?: string;
+}): boolean {
+  if (params.attachments.length > 0) return false;
+  if (params.history.length > 1) return false;
+  if (params.actionType && params.actionType !== 'normal') return false;
+  if (params.classification.requiresLiveData) return false;
+  if (params.classification.needsStructuredArtifact !== 'none') return false;
+  if (params.classification.taskType === 'image_creator') return false;
+  if (params.classification.missingInfoPrompt) return false;
+  if (params.prompt.length < 4 || params.prompt.length > 1200) return false;
+  return true;
+}
+
+function buildResponseCacheKey(prompt: string, taskType: string, preferredLanguage?: string): string {
+  const normPrompt = prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+  return `madhu_chat_v1:${taskType}:${preferredLanguage || 'Auto'}:${normPrompt}`;
+}
+
+function selectFastOrStandardModelOrder(classification: TaskClassification, prompt: string): {
+  primaryOverride?: string;
+  thinkingLevel: ThinkingLevel;
+} {
+  const configured = getConfiguredGeminiModels();
+  const isComplexReasoning =
+    (classification.taskType === 'coding' ||
+      classification.taskType === 'report' ||
+      classification.taskType === 'problem_solving') &&
+    prompt.length > 500;
+
+  if (!isComplexReasoning && process.env.GEMINI_FAST_MODEL && SUPPORTED_TEXT_MODELS.has(process.env.GEMINI_FAST_MODEL)) {
+    return {
+      primaryOverride: process.env.GEMINI_FAST_MODEL,
+      thinkingLevel: ThinkingLevel.LOW,
+    };
+  }
+
+  return {
+    primaryOverride: isModelInCooldown(configured.primaryModel) && configured.fallbackModel
+      ? configured.fallbackModel
+      : configured.primaryModel,
+    thinkingLevel: isComplexReasoning ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+  };
+}
+
+export type StreamEvent =
+  | { type: 'status'; stage: string }
+  | { type: 'chunk'; delta: string }
+  | { type: 'done'; result: MadhuChatResult };
+
 export async function generateMadhuResponse(params: {
   prompt: string;
   history: ChatTurn[];
@@ -598,8 +684,38 @@ export async function generateMadhuResponse(params: {
     });
   }
 
+  const startedAt = Date.now();
   const { prompt, history, attachments, classification, preferredLanguage, actionType } = params;
-  const contents = buildContentsParts(prompt, history, attachments, preferredLanguage);
+
+  const cacheable = isCacheEligibleChat(params);
+  const cacheKey = cacheable
+    ? buildResponseCacheKey(prompt, classification.taskType, preferredLanguage)
+    : '';
+  if (cacheable && cacheKey) {
+    const cached = getCachedValue<MadhuChatResult>(cacheKey);
+    if (cached) {
+      const elapsed = Math.max(1, Date.now() - startedAt);
+      return {
+        ...cached,
+        timing: {
+          ttftMs: elapsed,
+          firstSentenceMs: elapsed,
+          totalMs: elapsed,
+          cacheHit: true,
+          streamed: false,
+        },
+      };
+    }
+  }
+
+  const [approvedHints, contents] = await Promise.all([
+    getApprovedBehaviorGuidance().catch(() => [] as string[]),
+    Promise.resolve(buildContentsParts(prompt, history, attachments, preferredLanguage)),
+  ]);
+  const approvedHintsBlock =
+    approvedHints.length > 0
+      ? `\nApproved user response style preferences:\n${approvedHints.map((h) => `- ${h}`).join('\n')}`
+      : '';
 
   const parseGeminiJsonSafely = <T extends Record<string, unknown>>(raw: string | undefined): T | null => {
     if (!raw || typeof raw !== 'string') return null;
@@ -626,6 +742,17 @@ export async function generateMadhuResponse(params: {
     }
     return null;
   };
+
+  // Ask for clarification ONLY when essential information is genuinely missing (no text/topic/history/file)
+  if (classification.missingInfoPrompt && actionType !== 'continue' && attachments.length === 0) {
+    return {
+      taskType: classification.taskType,
+      taskLabel: classification.taskLabel,
+      suggestedTitle: classification.taskLabel,
+      replyMarkdown: classification.missingInfoPrompt,
+      clarificationRequested: true,
+    };
+  }
 
   // LIVE DATA & REAL-TIME RESEARCH ORCHESTRATION (Two-stage compatible calls)
   const historyTranscript =
@@ -1107,32 +1234,124 @@ The user is requesting a downloadable PowerPoint (.pptx) presentation. Create 6�
     };
   }
 
+  // Downloadable PDF Document Generation Mode
+  if (classification.needsStructuredArtifact === 'pdf') {
+    const { response, meta } = await generateTextResilient({
+      contents,
+      config: {
+        systemInstruction: `${MADHU_CORE_PERSONA}
+The user wants a clean, structured document ready to download as a PDF (.pdf).
+Provide a short executive summary on the first paragraph, followed by well-structured sections, bullet points, and clear headings.`,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+    const contentMarkdown =
+      (response.text ?? '').trim() ||
+      'Document content could not be generated right now. Please try rephrasing your request.';
+    const firstHeading = contentMarkdown.match(/^#\s+(.+)$/m)?.[1]?.trim();
+    const docTitle = (firstHeading || prompt.slice(0, 70) || 'Madhu Document').replace(/[*_`]/g, '').trim();
+    const safeFilename =
+      docTitle
+        .replace(/[^a-zA-Z0-9_\- ]/g, '')
+        .trim()
+        .replace(/\s+/g, '_')
+        .slice(0, 48) + '.pdf';
+
+    return {
+      taskType: 'pdf_creator',
+      taskLabel: classification.taskLabel,
+      suggestedTitle: docTitle.slice(0, 80),
+      replyMarkdown: contentMarkdown,
+      artifact: {
+        type: 'pdf',
+        filename: safeFilename || 'Madhu_Document.pdf',
+        title: docTitle,
+        contentMarkdown,
+      },
+      modelMeta: meta,
+    };
+  }
+
+  // Automatic Image Generation directly from chat
+  if (classification.taskType === 'image_creator' && actionType !== 'continue') {
+    const lowerPrompt = prompt.toLowerCase();
+    const aspectRatio = /\b(16:9|banner|widescreen|landscape|youtube\s+thumbnail)\b/.test(lowerPrompt)
+      ? '16:9'
+      : /\b(9:16|story|reel|vertical|wallpaper)\b/.test(lowerPrompt)
+        ? '9:16'
+        : /\b(3:4|poster|flyer|portrait)\b/.test(lowerPrompt)
+          ? '3:4'
+          : /\b(4:3|presentation)\b/.test(lowerPrompt)
+            ? '4:3'
+            : '1:1';
+
+    const imgRes = await generateImageWithMadhu({ prompt, aspectRatio });
+    if (imgRes.available && imgRes.imageDataUrl) {
+      return {
+        taskType: 'image_creator',
+        taskLabel: classification.taskLabel,
+        suggestedTitle: prompt.slice(0, 56) || 'Generated Image',
+        replyMarkdown: `I created this **${aspectRatio}** image for your prompt: *"${prompt.slice(0, 140)}"*. You can download the PNG directly below.`,
+        generatedImage: {
+          dataUrl: imgRes.imageDataUrl,
+          prompt,
+          aspectRatio,
+          modelUsed: imgRes.modelUsed,
+        },
+        modelMeta: imgRes.modelUsed
+          ? {
+              primaryModel: imgRes.modelUsed,
+              modelUsed: imgRes.modelUsed,
+              fallbackUsed: false,
+              attempts: 1,
+            }
+          : undefined,
+      };
+    }
+
+    return {
+      taskType: 'image_creator',
+      taskLabel: classification.taskLabel,
+      suggestedTitle: prompt.slice(0, 56) || 'Image Creator',
+      toolNotice: imgRes.message,
+      replyMarkdown: `### AI Image Generation Unavailable\n${imgRes.message}\n\nYou can also click **Open Image Creator** below to design and export a custom high-resolution PNG banner immediately with zero API quota usage.`,
+    };
+  }
+
   // Standard rich intelligence mode
+  const isAutoDetectedGeneral = classification.taskType === 'general';
   const taskDirective =
     actionType === 'continue'
       ? 'Continue seamlessly from where your previous answer stopped without repeating earlier text.'
-      : `Detected primary intent: ${classification.taskLabel} (${classification.taskType}). Respond using your best capability for this task:
+      : `Detected primary intent: ${classification.taskLabel} (${classification.taskType}).
+${isAutoDetectedGeneral ? 'Because the initial keyword pass marked this as "general", inspect the full request + conversation history and replace the <!--TASK:...|...|...--> tag with the single best category from [writing, translation, excel, report, problem_solving, creative, coding, live_research, general] and its clear label (e.g., "Writing & Correction", "Problem Solver", "Coding Assistant", "Research & Analysis").' : ''}
+Respond using your best capability automatically without asking the user to switch tools:
 - For Excel: give exact formula in a code block, explain step by step, provide a Markdown sample input table and expected output.
 - For Writing/Correction: show the polished/corrected version clearly first, then list brief notes on key improvements if helpful.
 - For Translation: deliver an accurate, natural translation preserving context, and offer tone variants if useful.
 - For Reports: use executive Markdown formatting with headings, key metrics table, findings, and recommendations.
 - For Problem Solving: root causes, step-by-step fix, alternative approaches, and risks.
 - For Coding: clean, runnable code blocks with clear explanation.
-- For PDF editing requests (merge/split/rotate/delete/reorder/annotate): explain how to use Madhu's built-in **PDF Studio** tab in the sidebar to edit and download the real modified PDF.`;
+- For Research: thorough, structured breakdown with headings, key comparisons, and practical takeaways.
+- For PDF editing requests (merge/split/rotate/delete/reorder/annotate): explain the steps clearly and mention Madhu's built-in **PDF Studio** button below.`;
 
-  const { response, meta } = await generateTextResilient({
-    contents,
-    config: {
-      systemInstruction: `${MADHU_CORE_PERSONA}
+  const modelRoute = selectFastOrStandardModelOrder(classification, prompt);
+  const { response, meta } = await generateTextResilient(
+    {
+      contents,
+      config: {
+        systemInstruction: `${MADHU_CORE_PERSONA}${approvedHintsBlock}
 
 ${taskDirective}
 
 On the very first line of your output, include ONLY a compact routing tag in this exact format:
 <!--TASK:${classification.taskType}|${classification.taskLabel}|Short 3-6 word chat title-->
 Then immediately provide your complete, well-formatted Markdown response on the following lines.`,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: modelRoute.thinkingLevel },
+      },
     },
-  });
+    modelRoute.primaryOverride ? { primaryModel: modelRoute.primaryOverride } : undefined
+  );
 
   const rawText = (response.text ?? '').trim();
   let taskType = classification.taskType;
@@ -1148,14 +1367,261 @@ Then immediately provide your complete, well-formatted Markdown response on the 
     replyMarkdown = rawText.slice(headerMatch[0].length).trim();
   }
 
-  return {
+  const totalMs = Math.max(1, Date.now() - startedAt);
+  const finalResult: MadhuChatResult = {
     taskType,
     taskLabel,
     suggestedTitle,
     replyMarkdown:
       replyMarkdown || 'I processed your request, though no text output was returned. Please try rephrasing.',
     modelMeta: meta,
+    timing: {
+      ttftMs: totalMs,
+      firstSentenceMs: totalMs,
+      totalMs,
+      cacheHit: false,
+      streamed: false,
+    },
   };
+
+  if (cacheable && cacheKey && finalResult.replyMarkdown) {
+    setCachedValue(cacheKey, finalResult, 180_000);
+  }
+
+  return finalResult;
+}
+
+/**
+ * Streaming SSE generator (Module 4):
+ * Streams token deltas immediately on routine text/coding/translation/writing prompts,
+ * and emits progressive stage updates + completion payloads for live feeds and structured files.
+ */
+export async function* generateMadhuResponseStream(params: {
+  prompt: string;
+  history: ChatTurn[];
+  attachments: ParsedAttachment[];
+  classification: TaskClassification;
+  preferredLanguage?: string;
+  actionType?: 'normal' | 'continue' | 'regenerate';
+}): AsyncGenerator<StreamEvent> {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new GeminiServiceError('GEMINI_API_KEY is not configured on the server.', {
+      category: 'CONFIG_ERROR',
+      httpStatus: 500,
+      retryable: false,
+    });
+  }
+
+  const startedAt = Date.now();
+  const { prompt, history, attachments, classification, preferredLanguage, actionType } = params;
+
+  if (classification.missingInfoPrompt && actionType !== 'continue' && attachments.length === 0) {
+    const totalMs = Math.max(1, Date.now() - startedAt);
+    yield { type: 'chunk', delta: classification.missingInfoPrompt };
+    yield {
+      type: 'done',
+      result: {
+        taskType: classification.taskType,
+        taskLabel: classification.taskLabel,
+        suggestedTitle: classification.taskLabel,
+        replyMarkdown: classification.missingInfoPrompt,
+        clarificationRequested: true,
+        timing: {
+          ttftMs: totalMs,
+          firstSentenceMs: totalMs,
+          totalMs,
+          cacheHit: false,
+          streamed: true,
+        },
+      },
+    };
+    return;
+  }
+
+  const cacheable = isCacheEligibleChat(params);
+  const cacheKey = cacheable
+    ? buildResponseCacheKey(prompt, classification.taskType, preferredLanguage)
+    : '';
+  if (cacheable && cacheKey) {
+    const cached = getCachedValue<MadhuChatResult>(cacheKey);
+    if (cached) {
+      yield { type: 'status', stage: 'Loaded fast verified response...' };
+      yield { type: 'chunk', delta: cached.replyMarkdown };
+      const elapsed = Math.max(1, Date.now() - startedAt);
+      yield {
+        type: 'done',
+        result: {
+          ...cached,
+          timing: {
+            ttftMs: elapsed,
+            firstSentenceMs: elapsed,
+            totalMs: elapsed,
+            cacheHit: true,
+            streamed: true,
+          },
+        },
+      };
+      return;
+    }
+  }
+
+  // Live data, images, or structured DOCX/XLSX/PPTX artifacts emit progress stages then final payload
+  if (
+    classification.requiresLiveData ||
+    classification.needsStructuredArtifact !== 'none' ||
+    classification.taskType === 'image_creator'
+  ) {
+    const stageLabel = classification.requiresLiveData
+      ? `Fetching live sources for ${classification.taskLabel}...`
+      : classification.taskType === 'image_creator'
+        ? 'Generating AI image...'
+        : `Building downloadable ${classification.needsStructuredArtifact.toUpperCase()} document...`;
+    yield { type: 'status', stage: stageLabel };
+    const fullResult = await generateMadhuResponse(params);
+    const totalMs = Math.max(1, Date.now() - startedAt);
+    const withTiming: MadhuChatResult = {
+      ...fullResult,
+      timing: {
+        ttftMs: totalMs,
+        firstSentenceMs: totalMs,
+        totalMs,
+        cacheHit: false,
+        streamed: true,
+      },
+    };
+    if (withTiming.replyMarkdown) {
+      yield { type: 'chunk', delta: withTiming.replyMarkdown };
+    }
+    yield { type: 'done', result: withTiming };
+    return;
+  }
+
+  yield { type: 'status', stage: `Routing to ${classification.taskLabel}...` };
+
+  const [approvedHints, contents] = await Promise.all([
+    getApprovedBehaviorGuidance().catch(() => [] as string[]),
+    Promise.resolve(buildContentsParts(prompt, history, attachments, preferredLanguage)),
+  ]);
+  const approvedHintsBlock =
+    approvedHints.length > 0
+      ? `\nApproved user response style preferences:\n${approvedHints.map((h) => `- ${h}`).join('\n')}`
+      : '';
+
+  const taskDirective =
+    actionType === 'continue'
+      ? 'Continue seamlessly from where your previous answer stopped without repeating earlier text.'
+      : `Detected primary intent: ${classification.taskLabel} (${classification.taskType}).
+Respond directly with clean, helpful Markdown right away:
+- For Excel: exact formula in a code block, step-by-step explanation, sample table and expected output.
+- For Writing/Correction: polished version first, brief notes on improvements if useful.
+- For Translation: accurate, natural translation preserving context.
+- For Coding: clean runnable code blocks with concise explanation.
+- For Reports & Problem Solving: structured headings, practical steps, comparisons.`;
+
+  const configured = getConfiguredGeminiModels();
+  const modelRoute = selectFastOrStandardModelOrder(classification, prompt);
+  const primaryCandidate = modelRoute.primaryOverride || configured.primaryModel;
+  const candidates: string[] = [];
+  if (!isModelInCooldown(primaryCandidate)) candidates.push(primaryCandidate);
+  if (configured.fallbackModel && !candidates.includes(configured.fallbackModel)) {
+    candidates.push(configured.fallbackModel);
+  }
+  if (candidates.length === 0) candidates.push(configured.fallbackModel || primaryCandidate);
+
+  const ai = getAiClient();
+  let accumulated = '';
+  let ttftMs: number | null = null;
+  let firstSentenceMs: number | null = null;
+  let usedModel = candidates[0];
+  let attempts = 0;
+  let lastErr: unknown;
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const candidateModel = candidates[idx];
+    attempts = idx + 1;
+    usedModel = candidateModel;
+
+    try {
+      const stream = await ai.models.generateContentStream({
+        model: candidateModel,
+        contents,
+        config: {
+          systemInstruction: `${MADHU_CORE_PERSONA}${approvedHintsBlock}\n\n${taskDirective}`,
+          ...(candidateModel === configured.primaryModel
+            ? { thinkingConfig: { thinkingLevel: modelRoute.thinkingLevel } }
+            : {}),
+        },
+      });
+
+      for await (const chunk of stream) {
+        const delta = chunk.text || '';
+        if (!delta) continue;
+        if (ttftMs === null) {
+          ttftMs = Math.max(1, Date.now() - startedAt);
+        }
+        accumulated += delta;
+        if (firstSentenceMs === null && /[.!?।\n]/.test(accumulated) && accumulated.trim().length >= 12) {
+          firstSentenceMs = Math.max(1, Date.now() - startedAt);
+        }
+        yield { type: 'chunk', delta };
+      }
+      break;
+    } catch (err) {
+      lastErr = err;
+      const classified = classifyGeminiError(err);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      if (
+        candidateModel === configured.primaryModel &&
+        configured.fallbackModel &&
+        classified.category === 'RATE_LIMIT_429' &&
+        (rawMsg.includes('PerDay') || rawMsg.includes('limit: 0'))
+      ) {
+        markModelCooldown(candidateModel, 5 * 60_000);
+      }
+      // Only fallback cleanly if nothing has streamed to the client yet
+      if (accumulated.length === 0 && idx < candidates.length - 1 && classified.retryable) {
+        continue;
+      }
+      if (accumulated.length === 0) {
+        throw err;
+      }
+      break;
+    }
+  }
+
+  if (!accumulated && lastErr) {
+    throw lastErr;
+  }
+
+  const totalMs = Math.max(1, Date.now() - startedAt);
+  const finalMarkdown =
+    accumulated.trim() || 'I processed your request, though no text output was returned. Please try rephrasing.';
+
+  const finalResult: MadhuChatResult = {
+    taskType: classification.taskType,
+    taskLabel: classification.taskLabel,
+    suggestedTitle: prompt.slice(0, 56).trim() || 'New Conversation',
+    replyMarkdown: finalMarkdown,
+    modelMeta: {
+      primaryModel: configured.primaryModel,
+      modelUsed: usedModel,
+      fallbackUsed: usedModel !== configured.primaryModel,
+      attempts,
+    },
+    timing: {
+      ttftMs: ttftMs ?? totalMs,
+      firstSentenceMs: firstSentenceMs ?? totalMs,
+      totalMs,
+      cacheHit: false,
+      streamed: true,
+    },
+  };
+
+  if (cacheable && cacheKey && finalMarkdown) {
+    setCachedValue(cacheKey, finalResult, 180_000);
+  }
+
+  yield { type: 'done', result: finalResult };
 }
 
 export async function translateTextWithMadhu(params: {

@@ -2,7 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { cert, getApp, getApps, initializeApp, type App, type ServiceAccount } from 'firebase-admin/app';
+import { getAuth, type Auth } from 'firebase-admin/auth';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+
+export const ADMIN_BOOTSTRAP_EMAIL = 'gmanikandan639@gmail.com';
 
 interface BundledConfig {
   projectId?: string;
@@ -40,7 +43,9 @@ const EFFECTIVE_DATABASE_ID =
   RAW_ENV_DATABASE_ID || BUNDLED_CONFIG.firestoreDatabaseId || '(default)';
 
 let cachedApp: App | null = null;
+let cachedTokenApp: App | null = null;
 let cachedDb: Firestore | null = null;
+let cachedAuth: Auth | null = null;
 let initAttempted = false;
 
 function stripWrappingQuotes(value: string): string {
@@ -140,43 +145,108 @@ function parseServiceAccountFromEnv(): (ServiceAccount & { project_id?: string }
   return null;
 }
 
-function ensureAdminSdk(): { app: App | null; db: Firestore | null } {
+function ensureAdminSdk(): { app: App | null; db: Firestore | null; auth: Auth | null } {
   if (initAttempted) {
-    return { app: cachedApp, db: cachedDb };
+    return { app: cachedApp, db: cachedDb, auth: cachedAuth };
   }
   initAttempted = true;
 
   const sa = parseServiceAccountFromEnv();
-  if (!sa) {
-    return { app: null, db: null };
+  if (sa) {
+    try {
+      cachedApp = getApps().some((a) => a.name === '[DEFAULT]')
+        ? getApp()
+        : initializeApp({
+            credential: cert(sa),
+            projectId: EFFECTIVE_PROJECT_ID,
+          });
+      cachedDb =
+        EFFECTIVE_DATABASE_ID && EFFECTIVE_DATABASE_ID !== '(default)'
+          ? getFirestore(cachedApp, EFFECTIVE_DATABASE_ID)
+          : getFirestore(cachedApp);
+      cachedAuth = getAuth(cachedApp);
+      cachedTokenApp = cachedApp;
+      return { app: cachedApp, db: cachedDb, auth: cachedAuth };
+    } catch {
+      cachedApp = null;
+      cachedDb = null;
+      cachedAuth = null;
+    }
   }
 
+  // Fallback token verifier app (projectId only; requires zero IAM per firebase-admin docs)
   try {
-    cachedApp = getApps().length
-      ? getApp()
-      : initializeApp({
-          credential: cert(sa),
-          projectId: EFFECTIVE_PROJECT_ID,
-        });
-    cachedDb =
-      EFFECTIVE_DATABASE_ID && EFFECTIVE_DATABASE_ID !== '(default)'
-        ? getFirestore(cachedApp, EFFECTIVE_DATABASE_ID)
-        : getFirestore(cachedApp);
+    const verifierName = 'madhu-token-verifier';
+    cachedTokenApp = getApps().some((a) => a.name === verifierName)
+      ? getApp(verifierName)
+      : initializeApp({ projectId: EFFECTIVE_PROJECT_ID }, verifierName);
+    cachedAuth = getAuth(cachedTokenApp);
   } catch {
-    cachedApp = null;
-    cachedDb = null;
+    cachedAuth = null;
   }
 
-  return { app: cachedApp, db: cachedDb };
+  return { app: cachedApp, db: cachedDb, auth: cachedAuth };
+}
+
+export function getAdminFirestore(): Firestore | null {
+  const { db } = ensureAdminSdk();
+  return db;
 }
 
 export function getFirebaseProjectInfo(): {
   projectId: string;
   adminSdkConfigured: boolean;
+  tokenVerificationReady: boolean;
 } {
-  const { db } = ensureAdminSdk();
+  const { db, auth } = ensureAdminSdk();
   return {
     projectId: EFFECTIVE_PROJECT_ID,
     adminSdkConfigured: Boolean(db),
+    tokenVerificationReady: Boolean(auth),
   };
+}
+
+export interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isAdmin: boolean;
+}
+
+export async function verifyBearerUser(authHeader?: string): Promise<VerifiedFirebaseUser | null> {
+  if (!authHeader || typeof authHeader !== 'string') return null;
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  const token = match?.[1]?.trim();
+  if (!token) return null;
+
+  const { db, auth } = ensureAdminSdk();
+  if (!auth) return null;
+
+  try {
+    const decoded = await auth.verifyIdToken(token);
+    if (decoded.firebase?.sign_in_provider === 'anonymous') {
+      return null;
+    }
+    const email = (decoded.email || '').toLowerCase();
+    const emailVerified = Boolean(decoded.email_verified);
+    let isAdmin = emailVerified && email === ADMIN_BOOTSTRAP_EMAIL;
+
+    if (!isAdmin && emailVerified && db) {
+      try {
+        const adminDoc = await db.collection('admins').doc(decoded.uid).get();
+        isAdmin = adminDoc.exists;
+      } catch {
+        // ignore admin collection lookup error if DB IAM not yet granted
+      }
+    }
+
+    return {
+      uid: decoded.uid,
+      email: decoded.email || '',
+      emailVerified,
+      isAdmin,
+    };
+  } catch {
+    return null;
+  }
 }

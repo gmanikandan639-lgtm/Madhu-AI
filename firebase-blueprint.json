@@ -21,6 +21,123 @@
         "updatedAt"
       ]
     },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 180 },
+        "role": { "type": "string", "enum": ["user"] },
+        "accountStatus": { "type": "string", "enum": ["active"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Explicit administrator membership record keyed by UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedAt"]
+    },
+    "UserVoicePreferences": {
+      "title": "UserVoicePreferences",
+      "description": "User-approved voice input and voice output settings synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "voiceInputEnabled": { "type": "boolean" },
+        "voiceOutputEnabled": { "type": "boolean" },
+        "voiceLanguage": { "type": "string", "maxLength": 32 },
+        "voiceName": { "type": "string", "maxLength": 120 },
+        "speechRate": { "type": "number" },
+        "autoReadResponses": { "type": "boolean" },
+        "preferNaturalServerVoice": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "voiceInputEnabled",
+        "voiceOutputEnabled",
+        "voiceLanguage",
+        "voiceName",
+        "speechRate",
+        "autoReadResponses",
+        "preferNaturalServerVoice",
+        "updatedAt"
+      ]
+    },
+    "UserSuggestion": {
+      "title": "UserSuggestion",
+      "description": "Categorized user feedback or improvement suggestion reviewed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 180 },
+        "suggestion": { "type": "string", "maxLength": 2000 },
+        "category": {
+          "type": "string",
+          "enum": ["response_style", "language_quality", "voice_experience", "feature_request", "accuracy_source", "bug_report", "other"]
+        },
+        "summary": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "implemented"] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "approvedRoutingHint": { "type": "string", "maxLength": 300 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "suggestion", "category", "status", "createdAt", "updatedAt"]
+    },
+    "DailyDiscovery": {
+      "title": "DailyDiscovery",
+      "description": "Scheduled verified daily research discovery item stored by server job.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "category": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 220 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "verificationStatus": { "type": "string", "enum": ["verified_fact", "developing_report", "expert_opinion", "uncertain"] },
+        "sourceName": { "type": "string", "maxLength": 120 },
+        "sourceUrl": { "type": "string", "maxLength": 600 },
+        "publishedAt": { "type": "string", "maxLength": 80 },
+        "retrievedAtIso": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "dateKey",
+        "category",
+        "title",
+        "summary",
+        "verificationStatus",
+        "sourceName",
+        "sourceUrl",
+        "retrievedAtIso"
+      ]
+    },
+    "DailyDigest": {
+      "title": "DailyDigest",
+      "description": "Daily summarized knowledge digest across approved research categories.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "headline": { "type": "string", "maxLength": 220 },
+        "digestMarkdown": { "type": "string", "maxLength": 8000 },
+        "itemCount": { "type": "number" },
+        "generatedAtIso": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "dateKey", "headline", "digestMarkdown", "itemCount", "generatedAtIso"]
+    },
     "AdminWorkspaceChat": {
       "title": "AdminWorkspaceChat",
       "description": "Server-managed chat session record for the admin workspace.",
@@ -56,7 +173,31 @@
   "firestore": {
     "/appConfig/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },
-      "description": "Global application settings and admin setup state managed via Firebase Admin SDK."
+      "description": "Global application settings managed via Firebase Admin SDK."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated authenticated user profile."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Admin UID marker managed by administrators/Admin SDK."
+    },
+    "/userPreferences/{userId}": {
+      "schema": { "$ref": "#/entities/UserVoicePreferences" },
+      "description": "Per-user voice input and output preferences keyed by UID."
+    },
+    "/userSuggestions/{suggestionId}": {
+      "schema": { "$ref": "#/entities/UserSuggestion" },
+      "description": "User-submitted improvement suggestions with admin review workflow."
+    },
+    "/dailyDiscoveries/{discoveryId}": {
+      "schema": { "$ref": "#/entities/DailyDiscovery" },
+      "description": "Scheduled daily internet discoveries written by server scheduler."
+    },
+    "/dailyDigests/{digestId}": {
+      "schema": { "$ref": "#/entities/DailyDigest" },
+      "description": "Scheduled daily research digests written by server scheduler."
     },
     "/adminWorkspace/chats/items/{chatId}": {
       "schema": { "$ref": "#/entities/AdminWorkspaceChat" },

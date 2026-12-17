@@ -4,6 +4,12 @@
     { "source": "/api/(.*)", "destination": "/api/index?__path=/api/$1" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
   ],
+  "crons": [
+    {
+      "path": "/api/cron/daily-research",
+      "schedule": "0 4 * * *"
+    }
+  ],
   "functions": {
     "api/index.ts": {
       "maxDuration": 60,

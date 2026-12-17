@@ -160,15 +160,34 @@ export interface HealthResponse {
   maxFileSizeMb: number;
 }
 
+export interface GeneratedImagePayload {
+  dataUrl: string;
+  prompt: string;
+  aspectRatio: string;
+  modelUsed?: string;
+}
+
+export interface ResponseTimingMeta {
+  ttftMs: number;
+  firstSentenceMs: number | null;
+  totalMs: number;
+  cacheHit: boolean;
+  streamed: boolean;
+}
+
 export interface ChatApiResponse {
   taskType: string;
   taskLabel: string;
   replyMarkdown: string;
   suggestedTitle: string;
   artifact?: GeneratedArtifactSpec;
+  generatedImage?: GeneratedImagePayload;
+  toolNotice?: string;
+  clarificationRequested?: boolean;
   modelMeta?: ModelExecutionMeta;
   grounding?: GroundingPayload;
   liveData?: LiveDataBundle;
+  timing?: ResponseTimingMeta;
   attachments?: Array<{
     filename: string;
     extension: string;
@@ -355,6 +374,134 @@ export async function sendChatRequest(params: {
   });
 }
 
+export async function sendChatStreamRequest(params: {
+  prompt: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  files?: File[];
+  mode?: string;
+  preferredLanguage?: string;
+  actionType?: 'normal' | 'continue' | 'regenerate';
+  signal?: AbortSignal;
+  onStatus?: (stage: string) => void;
+  onChunk?: (delta: string) => void;
+}): Promise<ChatApiResponse> {
+  const formData = new FormData();
+  formData.append('prompt', params.prompt);
+  formData.append('history', JSON.stringify(params.history));
+  formData.append('mode', params.mode || 'auto');
+  formData.append('preferredLanguage', params.preferredLanguage || 'Auto');
+  formData.append('actionType', params.actionType || 'normal');
+  for (const f of params.files || []) {
+    formData.append('files', f);
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(buildApiUrl('/api/chat/stream'), {
+      method: 'POST',
+      body: formData,
+      signal: params.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    throw new ApiRequestError(
+      'Unable to connect to the server. Please check your connection and try again.',
+      { status: 0, retryable: true, errorCode: 'NETWORK_ERROR' }
+    );
+  }
+
+  const ctype = (res.headers.get('content-type') || '').toLowerCase();
+  if (!res.ok || !ctype.includes('text/event-stream') || !res.body) {
+    const fallbackText = await res.text().catch(() => '');
+    let errMsg = 'Unable to stream response. Please try again.';
+    let retryable = res.status >= 500 || res.status === 429;
+    let errorCode = `HTTP_${res.status}`;
+    try {
+      const parsed = JSON.parse(fallbackText) as {
+        error?: string;
+        message?: string;
+        retryable?: boolean;
+        errorCode?: string;
+      };
+      if (parsed.error || parsed.message) errMsg = parsed.error || parsed.message || errMsg;
+      if (typeof parsed.retryable === 'boolean') retryable = parsed.retryable;
+      if (parsed.errorCode) errorCode = parsed.errorCode;
+    } catch {
+      // ignore non-json
+    }
+    throw new ApiRequestError(errMsg, { status: res.status, retryable, errorCode });
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalResult: ChatApiResponse | null = null;
+
+  const dispatchBlock = (rawBlock: string) => {
+    const lines = rawBlock.split('\n');
+    let eventName = 'message';
+    const dataParts: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataParts.push(line.slice(5).trim());
+      }
+    }
+    if (dataParts.length === 0) return;
+    const rawJson = dataParts.join('\n');
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (eventName === 'status' && typeof parsed.stage === 'string') {
+      params.onStatus?.(parsed.stage);
+    } else if (eventName === 'chunk' && typeof parsed.delta === 'string') {
+      params.onChunk?.(parsed.delta);
+    } else if (eventName === 'done') {
+      finalResult = parsed as unknown as ChatApiResponse;
+    } else if (eventName === 'error') {
+      throw new ApiRequestError(
+        typeof parsed.message === 'string' ? parsed.message : 'Streaming interrupted.',
+        {
+          status: 503,
+          retryable: Boolean(parsed.retryable ?? true),
+          errorCode: typeof parsed.errorCode === 'string' ? parsed.errorCode : 'STREAM_ERROR',
+          retryAfterSec: typeof parsed.retryAfterSec === 'number' ? parsed.retryAfterSec : undefined,
+        }
+      );
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sepIdx = buffer.indexOf('\n\n');
+    while (sepIdx !== -1) {
+      const block = buffer.slice(0, sepIdx).trim();
+      buffer = buffer.slice(sepIdx + 2);
+      if (block) dispatchBlock(block);
+      sepIdx = buffer.indexOf('\n\n');
+    }
+  }
+  if (buffer.trim()) {
+    dispatchBlock(buffer.trim());
+  }
+
+  if (!finalResult) {
+    throw new ApiRequestError('Stream ended before completion. Please retry.', {
+      status: 503,
+      retryable: true,
+      errorCode: 'INCOMPLETE_STREAM',
+    });
+  }
+  return finalResult;
+}
+
 export async function translateResponseApi(params: {
   text: string;
   targetLanguage: string;
@@ -425,4 +572,138 @@ export async function fetchLiveCricketRefreshApi(params: {
     card?: LiveCricketCard;
     error?: string;
   }>(`/api/live/cricket${query ? `?${query}` : ''}`);
+}
+
+export interface DailyDiscoveryItem {
+  id: string;
+  dateKey: string;
+  category: string;
+  title: string;
+  summary: string;
+  verificationStatus: 'verified_fact' | 'developing_report' | 'expert_opinion' | 'uncertain';
+  sourceName: string;
+  sourceUrl: string;
+  publishedAt: string;
+  retrievedAtIso: string;
+}
+
+export interface DailyDiscoveriesBundle {
+  dateKey: string;
+  digest: {
+    id: string;
+    dateKey: string;
+    headline: string;
+    digestMarkdown: string;
+    itemCount: number;
+    generatedAtIso: string;
+  } | null;
+  items: DailyDiscoveryItem[];
+  lastRunIso: string | null;
+  nextScheduledIso: string | null;
+  persistedIn: 'firestore' | 'server_store';
+}
+
+export async function fetchDailyDiscoveriesApi(): Promise<DailyDiscoveriesBundle> {
+  return safeFetchJson<DailyDiscoveriesBundle>('/api/discoveries');
+}
+
+export async function triggerDailyResearchApi(bearerToken: string): Promise<DailyDiscoveriesBundle> {
+  return safeFetchJson<DailyDiscoveriesBundle>('/api/cron/daily-research', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${bearerToken}`,
+    },
+  });
+}
+
+export interface SuggestionItem {
+  id: string;
+  uid: string;
+  userEmail?: string;
+  suggestion: string;
+  category: string;
+  summary: string;
+  status: 'pending' | 'approved' | 'rejected' | 'implemented';
+  adminNote?: string;
+  approvedRoutingHint?: string;
+  reviewedBy?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export async function submitSuggestionApi(
+  suggestion: string,
+  bearerToken?: string | null
+): Promise<{ record: SuggestionItem; persistedIn: 'firestore' | 'server_store' }> {
+  return safeFetchJson<{ record: SuggestionItem; persistedIn: 'firestore' | 'server_store' }>(
+    '/api/suggestions',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+      },
+      body: JSON.stringify({ suggestion }),
+    }
+  );
+}
+
+export async function fetchMySuggestionsApi(
+  bearerToken?: string | null
+): Promise<{ items: SuggestionItem[]; authenticated: boolean }> {
+  return safeFetchJson<{ items: SuggestionItem[]; authenticated: boolean }>(
+    '/api/suggestions/mine',
+    {
+      headers: bearerToken ? { Authorization: `Bearer ${bearerToken}` } : undefined,
+    }
+  );
+}
+
+export async function fetchAdminSuggestionsApi(
+  bearerToken: string,
+  status?: string
+): Promise<{ items: SuggestionItem[] }> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  return safeFetchJson<{ items: SuggestionItem[] }>(`/api/admin/suggestions${qs}`, {
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+}
+
+export async function reviewAdminSuggestionApi(
+  id: string,
+  payload: {
+    status: 'pending' | 'approved' | 'rejected' | 'implemented';
+    adminNote?: string;
+    approvedRoutingHint?: string;
+  },
+  bearerToken: string
+): Promise<{ item: SuggestionItem }> {
+  return safeFetchJson<{ item: SuggestionItem }>(
+    `/api/admin/suggestions/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bearerToken}`,
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export interface PerformanceMetricsSummary {
+  sampleCount: number;
+  successCount: number;
+  errorCount: number;
+  timeoutCount: number;
+  errorRatePct: number;
+  cacheHitCount: number;
+  avgTtftMs: number | null;
+  avgFirstSentenceMs: number | null;
+  avgTotalMs: number | null;
+  modelBreakdown: Record<string, number>;
+}
+
+export async function fetchPerformanceMetricsApi(): Promise<PerformanceMetricsSummary> {
+  return safeFetchJson<PerformanceMetricsSummary>('/api/metrics');
 }

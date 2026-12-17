@@ -41,7 +41,18 @@ export interface GeneratedPptxSpec {
   }>;
 }
 
-export type GeneratedArtifactSpec = GeneratedDocxSpec | GeneratedXlsxSpec | GeneratedPptxSpec;
+export interface GeneratedPdfSpec {
+  type: 'pdf';
+  filename: string;
+  title: string;
+  contentMarkdown: string;
+}
+
+export type GeneratedArtifactSpec =
+  | GeneratedDocxSpec
+  | GeneratedXlsxSpec
+  | GeneratedPptxSpec
+  | GeneratedPdfSpec;
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
