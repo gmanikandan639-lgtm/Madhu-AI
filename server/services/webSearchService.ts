@@ -53,6 +53,7 @@ function getSearchAiClient(): GoogleGenAI {
       apiKey,
       httpOptions: {
         timeout: 14000,
+        retryOptions: { attempts: 1 },
         headers: {
           'User-Agent': 'aistudio-build',
         },

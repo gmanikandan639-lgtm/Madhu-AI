@@ -67,7 +67,8 @@ function getAiClient(): GoogleGenAI {
     cachedAiClient = new GoogleGenAI({
       apiKey,
       httpOptions: {
-        timeout: 20000,
+        timeout: 18000,
+        retryOptions: { attempts: 1 },
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -532,7 +533,11 @@ export async function generateTextResilient(
     attemptedModels.push(model);
 
     const requestForModel: Omit<GenerateContentParameters, 'model'> = { ...request };
-    if (model !== primaryModel && requestForModel.config && 'thinkingConfig' in requestForModel.config) {
+    if (
+      (model !== primaryModel || model === 'gemini-3.5-flash-lite') &&
+      requestForModel.config &&
+      'thinkingConfig' in requestForModel.config
+    ) {
       const clonedConfig = { ...requestForModel.config };
       delete clonedConfig.thinkingConfig;
       requestForModel.config = clonedConfig;
@@ -564,8 +569,9 @@ export async function generateTextResilient(
         !deps?.generateFn &&
         model === primaryModel &&
         fallbackModel &&
-        classified.category === 'RATE_LIMIT_429' &&
-        (rawMsg.includes('PerDay') || rawMsg.includes('limit: 0'))
+        ((classified.category === 'RATE_LIMIT_429' &&
+          /per\s*day|rate limit|limit:\s*0|quota/i.test(rawMsg)) ||
+          classified.category === 'TIMEOUT')
       ) {
         markModelCooldown(primaryModel, 5 * 60_000);
       }
@@ -637,30 +643,108 @@ function buildResponseCacheKey(prompt: string, taskType: string, preferredLangua
   return `madhu_chat_v1:${taskType}:${preferredLanguage || 'Auto'}:${normPrompt}`;
 }
 
-function selectFastOrStandardModelOrder(classification: TaskClassification, prompt: string): {
-  primaryOverride?: string;
+function selectFastOrStandardModelOrder(
+  classification: TaskClassification,
+  prompt: string,
+  attachmentsCount = 0
+): {
+  primaryOverride: string;
+  secondaryOverride?: string;
   thinkingLevel: ThinkingLevel;
 } {
   const configured = getConfiguredGeminiModels();
+  const rawFast = (process.env.GEMINI_FAST_MODEL || '').trim();
+  const lightweightModel =
+    rawFast && SUPPORTED_TEXT_MODELS.has(rawFast)
+      ? rawFast
+      : configured.fallbackModel || 'gemini-3.5-flash-lite';
+
   const isComplexReasoning =
-    (classification.taskType === 'coding' ||
-      classification.taskType === 'report' ||
-      classification.taskType === 'problem_solving') &&
+    attachmentsCount > 0 ||
+    classification.taskType === 'coding' ||
+    classification.taskType === 'report' ||
+    classification.taskType === 'problem_solving' ||
+    (classification.taskType === 'excel' && prompt.length > 260) ||
     prompt.length > 500;
 
-  if (!isComplexReasoning && process.env.GEMINI_FAST_MODEL && SUPPORTED_TEXT_MODELS.has(process.env.GEMINI_FAST_MODEL)) {
+  if (!isComplexReasoning) {
     return {
-      primaryOverride: process.env.GEMINI_FAST_MODEL,
+      primaryOverride: isModelInCooldown(lightweightModel)
+        ? configured.primaryModel
+        : lightweightModel,
+      secondaryOverride:
+        configured.primaryModel !== lightweightModel && !isModelInCooldown(configured.primaryModel)
+          ? configured.primaryModel
+          : undefined,
       thinkingLevel: ThinkingLevel.LOW,
     };
   }
 
   return {
-    primaryOverride: isModelInCooldown(configured.primaryModel) && configured.fallbackModel
-      ? configured.fallbackModel
-      : configured.primaryModel,
-    thinkingLevel: isComplexReasoning ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+    primaryOverride:
+      isModelInCooldown(configured.primaryModel) && configured.fallbackModel
+        ? configured.fallbackModel
+        : configured.primaryModel,
+    secondaryOverride:
+      configured.fallbackModel && configured.fallbackModel !== configured.primaryModel
+        ? configured.fallbackModel
+        : undefined,
+    thinkingLevel: ThinkingLevel.MEDIUM,
   };
+}
+
+type InteractionContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mime_type: string; data: string }
+  | { type: 'document'; mime_type: string; data: string };
+
+function buildInteractionsInput(
+  prompt: string,
+  history: ChatTurn[],
+  attachments: ParsedAttachment[],
+  preferredLanguage?: string
+): InteractionContentBlock[] {
+  const blocks: InteractionContentBlock[] = [];
+
+  if (history.length > 0) {
+    const recent = history.slice(-10);
+    const historyTranscript = recent
+      .map((turn) => `${turn.role === 'user' ? 'User' : 'Madhu'}: ${turn.content.slice(0, 3000)}`)
+      .join('\n\n');
+    blocks.push({ type: 'text', text: `Previous conversation context:\n${historyTranscript}\n\n---` });
+  }
+
+  for (const att of attachments) {
+    if (att.inlineBase64 && att.inlineMimeType) {
+      if (att.inlineMimeType === 'application/pdf') {
+        blocks.push({
+          type: 'document',
+          mime_type: 'application/pdf',
+          data: att.inlineBase64,
+        });
+      } else {
+        blocks.push({
+          type: 'image',
+          mime_type: att.inlineMimeType,
+          data: att.inlineBase64,
+        });
+      }
+      blocks.push({ type: 'text', text: `[Attached file: ${att.filename} — ${att.summaryInfo}]` });
+    } else if (att.extractedText) {
+      blocks.push({
+        type: 'text',
+        text: `[Attached file: ${att.filename} — ${att.summaryInfo}]\nContent:\n${att.extractedText}\n---`,
+      });
+    }
+  }
+
+  const langHint =
+    preferredLanguage && preferredLanguage !== 'Auto'
+      ? `\n(User's preferred default language when not otherwise specified: ${preferredLanguage})`
+      : '';
+
+  blocks.push({ type: 'text', text: `User Request: ${prompt}${langHint}` });
+  return blocks;
 }
 
 export type StreamEvent =
@@ -1236,15 +1320,24 @@ The user is requesting a downloadable PowerPoint (.pptx) presentation. Create 6�
 
   // Downloadable PDF Document Generation Mode
   if (classification.needsStructuredArtifact === 'pdf') {
-    const { response, meta } = await generateTextResilient({
-      contents,
-      config: {
-        systemInstruction: `${MADHU_CORE_PERSONA}
+    const pdfRoute = selectFastOrStandardModelOrder(classification, prompt, attachments.length);
+    const { response, meta } = await generateTextResilient(
+      {
+        contents,
+        config: {
+          systemInstruction: `${MADHU_CORE_PERSONA}
 The user wants a clean, structured document ready to download as a PDF (.pdf).
 Provide a short executive summary on the first paragraph, followed by well-structured sections, bullet points, and clear headings.`,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          ...(pdfRoute.primaryOverride !== 'gemini-3.5-flash-lite'
+            ? { thinkingConfig: { thinkingLevel: pdfRoute.thinkingLevel } }
+            : {}),
+        },
       },
-    });
+      {
+        primaryModel: pdfRoute.primaryOverride,
+        fallbackModel: pdfRoute.secondaryOverride ?? null,
+      }
+    );
     const contentMarkdown =
       (response.text ?? '').trim() ||
       'Document content could not be generated right now. Please try rephrasing your request.';
@@ -1335,7 +1428,7 @@ Respond using your best capability automatically without asking the user to swit
 - For Research: thorough, structured breakdown with headings, key comparisons, and practical takeaways.
 - For PDF editing requests (merge/split/rotate/delete/reorder/annotate): explain the steps clearly and mention Madhu's built-in **PDF Studio** button below.`;
 
-  const modelRoute = selectFastOrStandardModelOrder(classification, prompt);
+  const modelRoute = selectFastOrStandardModelOrder(classification, prompt, attachments.length);
   const { response, meta } = await generateTextResilient(
     {
       contents,
@@ -1347,10 +1440,15 @@ ${taskDirective}
 On the very first line of your output, include ONLY a compact routing tag in this exact format:
 <!--TASK:${classification.taskType}|${classification.taskLabel}|Short 3-6 word chat title-->
 Then immediately provide your complete, well-formatted Markdown response on the following lines.`,
-        thinkingConfig: { thinkingLevel: modelRoute.thinkingLevel },
+        ...(modelRoute.primaryOverride !== 'gemini-3.5-flash-lite'
+          ? { thinkingConfig: { thinkingLevel: modelRoute.thinkingLevel } }
+          : {}),
       },
     },
-    modelRoute.primaryOverride ? { primaryModel: modelRoute.primaryOverride } : undefined
+    {
+      primaryModel: modelRoute.primaryOverride,
+      fallbackModel: modelRoute.secondaryOverride ?? null,
+    }
   );
 
   const rawText = (response.text ?? '').trim();
@@ -1498,9 +1596,9 @@ export async function* generateMadhuResponseStream(params: {
 
   yield { type: 'status', stage: `Routing to ${classification.taskLabel}...` };
 
-  const [approvedHints, contents] = await Promise.all([
+  const [approvedHints, interactionInput] = await Promise.all([
     getApprovedBehaviorGuidance().catch(() => [] as string[]),
-    Promise.resolve(buildContentsParts(prompt, history, attachments, preferredLanguage)),
+    Promise.resolve(buildInteractionsInput(prompt, history, attachments, preferredLanguage)),
   ]);
   const approvedHintsBlock =
     approvedHints.length > 0
@@ -1519,16 +1617,25 @@ Respond directly with clean, helpful Markdown right away:
 - For Reports & Problem Solving: structured headings, practical steps, comparisons.`;
 
   const configured = getConfiguredGeminiModels();
-  const modelRoute = selectFastOrStandardModelOrder(classification, prompt);
-  const primaryCandidate = modelRoute.primaryOverride || configured.primaryModel;
+  const modelRoute = selectFastOrStandardModelOrder(classification, prompt, attachments.length);
   const candidates: string[] = [];
-  if (!isModelInCooldown(primaryCandidate)) candidates.push(primaryCandidate);
+  if (!isModelInCooldown(modelRoute.primaryOverride)) candidates.push(modelRoute.primaryOverride);
+  if (
+    modelRoute.secondaryOverride &&
+    !candidates.includes(modelRoute.secondaryOverride) &&
+    !isModelInCooldown(modelRoute.secondaryOverride)
+  ) {
+    candidates.push(modelRoute.secondaryOverride);
+  }
   if (configured.fallbackModel && !candidates.includes(configured.fallbackModel)) {
     candidates.push(configured.fallbackModel);
   }
-  if (candidates.length === 0) candidates.push(configured.fallbackModel || primaryCandidate);
+  if (candidates.length === 0) {
+    candidates.push(configured.fallbackModel || modelRoute.primaryOverride);
+  }
 
   const ai = getAiClient();
+  const systemInstruction = `${MADHU_CORE_PERSONA}${approvedHintsBlock}\n\n${taskDirective}`;
   let accumulated = '';
   let ttftMs: number | null = null;
   let firstSentenceMs: number | null = null;
@@ -1542,44 +1649,58 @@ Respond directly with clean, helpful Markdown right away:
     usedModel = candidateModel;
 
     try {
-      const stream = await ai.models.generateContentStream({
+      const thinkingLevelStr: 'minimal' | 'low' | 'medium' =
+        candidateModel === 'gemini-3.5-flash-lite'
+          ? 'minimal'
+          : modelRoute.thinkingLevel === ThinkingLevel.MEDIUM
+            ? 'medium'
+            : 'low';
+
+      const stream = await ai.interactions.create({
         model: candidateModel,
-        contents,
-        config: {
-          systemInstruction: `${MADHU_CORE_PERSONA}${approvedHintsBlock}\n\n${taskDirective}`,
-          ...(candidateModel === configured.primaryModel
-            ? { thinkingConfig: { thinkingLevel: modelRoute.thinkingLevel } }
-            : {}),
-        },
+        input: interactionInput,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: thinkingLevelStr },
+        stream: true,
+        store: false,
       });
 
-      for await (const chunk of stream) {
-        const delta = chunk.text || '';
-        if (!delta) continue;
-        if (ttftMs === null) {
-          ttftMs = Math.max(1, Date.now() - startedAt);
+      for await (const event of stream) {
+        if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+          const delta = event.delta.text;
+          if (ttftMs === null) {
+            ttftMs = Math.max(1, Date.now() - startedAt);
+          }
+          accumulated += delta;
+          if (firstSentenceMs === null && /[.!?।\n]/.test(accumulated) && accumulated.trim().length >= 12) {
+            firstSentenceMs = Math.max(1, Date.now() - startedAt);
+          }
+          yield { type: 'chunk', delta };
         }
-        accumulated += delta;
-        if (firstSentenceMs === null && /[.!?।\n]/.test(accumulated) && accumulated.trim().length >= 12) {
-          firstSentenceMs = Math.max(1, Date.now() - startedAt);
-        }
-        yield { type: 'chunk', delta };
       }
-      break;
+      if (accumulated.length > 0) {
+        break;
+      }
     } catch (err) {
       lastErr = err;
       const classified = classifyGeminiError(err);
       const rawMsg = err instanceof Error ? err.message : String(err);
       if (
-        candidateModel === configured.primaryModel &&
-        configured.fallbackModel &&
-        classified.category === 'RATE_LIMIT_429' &&
-        (rawMsg.includes('PerDay') || rawMsg.includes('limit: 0'))
+        candidateModel !== configured.fallbackModel &&
+        ((classified.category === 'RATE_LIMIT_429' &&
+          /per\s*day|rate limit|limit:\s*0|quota/i.test(rawMsg)) ||
+          classified.category === 'TIMEOUT')
       ) {
         markModelCooldown(candidateModel, 5 * 60_000);
       }
-      // Only fallback cleanly if nothing has streamed to the client yet
-      if (accumulated.length === 0 && idx < candidates.length - 1 && classified.retryable) {
+      const canTryNext =
+        accumulated.length === 0 &&
+        idx < candidates.length - 1 &&
+        (classified.retryable || classified.category === 'MODEL_NOT_FOUND');
+      if (canTryNext) {
+        console.warn(
+          `[Madhu Gemini Stream] Switching from "${candidateModel}" (${classified.category}) to fallback "${candidates[idx + 1]}".`
+        );
         continue;
       }
       if (accumulated.length === 0) {

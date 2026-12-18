@@ -21,7 +21,8 @@ function getAudioAiClient(): GoogleGenAI {
       apiKey,
       apiVersion: 'v1beta',
       httpOptions: {
-        timeout: 20000,
+        timeout: 18000,
+        retryOptions: { attempts: 1 },
         headers: {
           'User-Agent': 'aistudio-build',
         },

@@ -490,11 +490,20 @@ function MainApp() {
             },
           });
         } catch (streamErr) {
-          if (
-            !streamBubbleMounted &&
-            streamErr instanceof ApiRequestError &&
-            streamErr.status === 404
-          ) {
+          const isAbort = (streamErr as Error).name === 'AbortError';
+          const isApiErr = streamErr instanceof ApiRequestError;
+          const isNonRetryableGate =
+            isApiErr &&
+            (streamErr.status === 400 ||
+              streamErr.status === 401 ||
+              streamErr.status === 403 ||
+              (streamErr.status === 429 &&
+                (streamErr.errorCode === 'PUBLIC_QUOTA_EXCEEDED' ||
+                  streamErr.errorCode === 'DUPLICATE_REQUEST')));
+
+          // Automatically fall back ONCE to standard non-streaming request if streaming failed before sending content
+          if (!isAbort && !streamBubbleMounted && !isNonRetryableGate) {
+            setStreamingStage('Switching to standard response mode...');
             res = await sendChatRequest({
               prompt: userMsg.content,
               history: historyPayload,
@@ -502,6 +511,7 @@ function MainApp() {
               mode: params.mode,
               preferredLanguage,
               actionType: params.actionType,
+              isStreamFallback: true,
               signal: controller.signal,
             });
           } else {
@@ -628,10 +638,36 @@ function MainApp() {
         if (progressiveVoiceStarted) {
           voiceSpeakerRef.current?.stop();
         }
-        setMessages(previousMessagesSnapshot);
+        if (streamBubbleMounted && streamedText.trim().length > 0 && !continuePrevMsg) {
+          // Preserve partial streamed text on screen instead of blanking chat; retry replaces this failed turn cleanly
+          setMessages([
+            ...workingMessages,
+            {
+              id: assistantMsgId,
+              role: 'assistant',
+              content: streamedText,
+              taskType: params.mode || 'chat',
+              taskLabel: 'Interrupted Stream',
+              feedback: 'none',
+              artifactType: 'none',
+              toolNotice: 'Streaming was interrupted before completion. Click Retry below to complete this answer.',
+              createdAtMs: Date.now(),
+            },
+          ]);
+          lastFailedParamsRef.current =
+            params.actionType === 'regenerate'
+              ? { ...params, actionType: 'regenerate' }
+              : {
+                  ...params,
+                  actionType: 'normal',
+                  editIndex: baseMessages.length,
+                };
+        } else {
+          setMessages(previousMessagesSnapshot);
+          lastFailedParamsRef.current = params;
+        }
 
         if ((err as Error).name !== 'AbortError') {
-          lastFailedParamsRef.current = params;
           const isApiErr = err instanceof ApiRequestError;
           setChatError({
             message:

@@ -354,6 +354,7 @@ export async function sendChatRequest(params: {
   mode?: string;
   preferredLanguage?: string;
   actionType?: 'normal' | 'continue' | 'regenerate';
+  isStreamFallback?: boolean;
   signal?: AbortSignal;
 }): Promise<ChatApiResponse> {
   const formData = new FormData();
@@ -369,6 +370,7 @@ export async function sendChatRequest(params: {
 
   return safeFetchJson<ChatApiResponse>('/api/chat', {
     method: 'POST',
+    headers: params.isStreamFallback ? { 'x-stream-fallback': '1' } : undefined,
     body: formData,
     signal: params.signal,
   });
@@ -413,29 +415,41 @@ export async function sendChatStreamRequest(params: {
   const ctype = (res.headers.get('content-type') || '').toLowerCase();
   if (!res.ok || !ctype.includes('text/event-stream') || !res.body) {
     const fallbackText = await res.text().catch(() => '');
-    let errMsg = 'Unable to stream response. Please try again.';
-    let retryable = res.status >= 500 || res.status === 429;
+    let errMsg =
+      res.status >= 500
+        ? 'The streaming service was temporarily interrupted. Retrying automatically...'
+        : 'Unable to complete the request.';
+    let retryable = res.status >= 500 || res.status === 429 || res.status === 404;
     let errorCode = `HTTP_${res.status}`;
+    let retryAfterSec: number | undefined;
     try {
       const parsed = JSON.parse(fallbackText) as {
         error?: string;
         message?: string;
         retryable?: boolean;
         errorCode?: string;
+        retryAfterSec?: number;
       };
       if (parsed.error || parsed.message) errMsg = parsed.error || parsed.message || errMsg;
       if (typeof parsed.retryable === 'boolean') retryable = parsed.retryable;
       if (parsed.errorCode) errorCode = parsed.errorCode;
+      if (typeof parsed.retryAfterSec === 'number') retryAfterSec = parsed.retryAfterSec;
     } catch {
-      // ignore non-json
+      // Non-JSON proxy or gateway page (e.g., 502/504 HTML)
     }
-    throw new ApiRequestError(errMsg, { status: res.status, retryable, errorCode });
+    throw new ApiRequestError(errMsg, {
+      status: res.status,
+      retryable,
+      errorCode,
+      retryAfterSec,
+    });
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let finalResult: ChatApiResponse | null = null;
+  let chunkCount = 0;
 
   const dispatchBlock = (rawBlock: string) => {
     const lines = rawBlock.split('\n');
@@ -445,11 +459,13 @@ export async function sendChatStreamRequest(params: {
       if (line.startsWith('event:')) {
         eventName = line.slice(6).trim();
       } else if (line.startsWith('data:')) {
-        dataParts.push(line.slice(5).trim());
+        dataParts.push(line.slice(5).trimStart());
       }
     }
     if (dataParts.length === 0) return;
-    const rawJson = dataParts.join('\n');
+    const rawJson = dataParts.join('\n').trim();
+    if (!rawJson) return;
+
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(rawJson) as Record<string, unknown>;
@@ -460,14 +476,18 @@ export async function sendChatStreamRequest(params: {
     if (eventName === 'status' && typeof parsed.stage === 'string') {
       params.onStatus?.(parsed.stage);
     } else if (eventName === 'chunk' && typeof parsed.delta === 'string') {
+      chunkCount += 1;
       params.onChunk?.(parsed.delta);
     } else if (eventName === 'done') {
       finalResult = parsed as unknown as ChatApiResponse;
     } else if (eventName === 'error') {
+      const httpStatus = typeof parsed.httpStatus === 'number' ? parsed.httpStatus : 503;
       throw new ApiRequestError(
-        typeof parsed.message === 'string' ? parsed.message : 'Streaming interrupted.',
+        typeof parsed.message === 'string'
+          ? parsed.message
+          : 'The AI stream was interrupted before completion.',
         {
-          status: 503,
+          status: httpStatus,
           retryable: Boolean(parsed.retryable ?? true),
           errorCode: typeof parsed.errorCode === 'string' ? parsed.errorCode : 'STREAM_ERROR',
           retryAfterSec: typeof parsed.retryAfterSec === 'number' ? parsed.retryAfterSec : undefined,
@@ -476,28 +496,47 @@ export async function sendChatStreamRequest(params: {
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let sepIdx = buffer.indexOf('\n\n');
-    while (sepIdx !== -1) {
-      const block = buffer.slice(0, sepIdx).trim();
-      buffer = buffer.slice(sepIdx + 2);
-      if (block) dispatchBlock(block);
-      sepIdx = buffer.indexOf('\n\n');
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        const trailing = decoder.decode();
+        if (trailing) {
+          buffer += trailing.replace(/\r\n/g, '\n');
+        }
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      let sepIdx = buffer.indexOf('\n\n');
+      while (sepIdx !== -1) {
+        const block = buffer.slice(0, sepIdx).trim();
+        buffer = buffer.slice(sepIdx + 2);
+        if (block) dispatchBlock(block);
+        sepIdx = buffer.indexOf('\n\n');
+      }
     }
-  }
-  if (buffer.trim()) {
-    dispatchBlock(buffer.trim());
+    if (buffer.trim()) {
+      dispatchBlock(buffer.trim());
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore reader cleanup error
+    }
   }
 
   if (!finalResult) {
-    throw new ApiRequestError('Stream ended before completion. Please retry.', {
-      status: 503,
-      retryable: true,
-      errorCode: 'INCOMPLETE_STREAM',
-    });
+    throw new ApiRequestError(
+      chunkCount > 0
+        ? 'The streamed response ended early due to a network or server interruption. Click Retry to complete it.'
+        : 'Stream ended before any response arrived. Attempting fallback...',
+      {
+        status: 503,
+        retryable: true,
+        errorCode: 'INCOMPLETE_STREAM',
+      }
+    );
   }
   return finalResult;
 }

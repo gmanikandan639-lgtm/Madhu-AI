@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import { getFirebaseProjectInfo, verifyBearerUser } from './firebaseAdmin.ts';
@@ -49,6 +50,25 @@ function getClientIp(req: Request): string {
     return fwd.split(',')[0].trim();
   }
   return req.ip || 'unknown';
+}
+
+function createRequestId(): string {
+  return `req_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function logDiagnosticEvent(fields: {
+  requestId: string;
+  route: string;
+  model: string;
+  startTimeIso: string;
+  ttftMs: number | null;
+  totalMs: number;
+  httpStatus: number;
+  geminiErrorCode: string | null;
+  outcome: string;
+}): void {
+  // Structured non-sensitive diagnostic log (never logs API keys, tokens, or prompts)
+  console.info('[Madhu Diagnostic]', JSON.stringify(fields));
 }
 
 function formatGeminiErrorMessage(err: unknown): {
@@ -299,6 +319,12 @@ export function createApiApp(): express.Express {
     upload.array('files', 3),
     asyncHandler(async (req, res) => {
       const ip = getClientIp(req);
+      const requestId = createRequestId();
+      const startedAt = Date.now();
+      const startTimeIso = new Date(startedAt).toISOString();
+      const isStreamFallback = req.headers['x-stream-fallback'] === '1';
+      let executedModel = 'auto';
+
       try {
         const body = (req.body || {}) as Record<string, unknown>;
         const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
@@ -308,6 +334,17 @@ export function createApiApp(): express.Express {
           body.actionType === 'continue' || body.actionType === 'regenerate' ? body.actionType : 'normal';
 
         if (!prompt && (!req.files || (req.files as Express.Multer.File[]).length === 0)) {
+          logDiagnosticEvent({
+            requestId,
+            route: '/api/chat',
+            model: 'none',
+            startTimeIso,
+            ttftMs: null,
+            totalMs: Date.now() - startedAt,
+            httpStatus: 400,
+            geminiErrorCode: 'MISSING_INPUT',
+            outcome: 'failed_validation',
+          });
           res.status(400).json({
             success: false,
             message: 'Missing prompt or attachment',
@@ -328,7 +365,7 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        if (actionType === 'normal' && checkDuplicateRequest(ip, `${requestedMode}:${prompt.slice(0, 200)}`)) {
+        if (!isStreamFallback && actionType === 'normal' && checkDuplicateRequest(ip, `${requestedMode}:${prompt.slice(0, 200)}`)) {
           res.setHeader('Retry-After', '2');
           res.status(429).json({
             success: false,
@@ -341,7 +378,25 @@ export function createApiApp(): express.Express {
           return;
         }
 
-        const quota = checkAndConsumePublicQuota(ip);
+        const quota = isStreamFallback
+          ? (() => {
+              const s = getPublicUsageSummary(ip);
+              return {
+                allowed: s.remainingDaily > 0,
+                reason:
+                  s.remainingDaily > 0
+                    ? undefined
+                    : `Daily fair-use limit (${s.dailyLimit} requests/day) reached for your connection. Please try again tomorrow.`,
+                retryAfterSec: 60,
+                remainingDaily: s.remainingDaily,
+                dailyLimit: s.dailyLimit,
+                dailyUsed: s.dailyUsed,
+                isGuest: false,
+                unlimited: s.unlimited,
+              };
+            })()
+          : checkAndConsumePublicQuota(ip);
+
         if (!quota.allowed) {
           if (quota.retryAfterSec) {
             res.setHeader('Retry-After', String(quota.retryAfterSec));
@@ -412,16 +467,31 @@ export function createApiApp(): express.Express {
           })
         );
 
+        executedModel = result.modelMeta?.modelUsed || 'auto';
+        const totalMs = result.timing?.totalMs ?? Date.now() - startedAt;
+
         recordResponseMetric({
           endpoint: '/api/chat',
           taskType: result.taskType,
-          modelUsed: result.modelMeta?.modelUsed || 'auto',
+          modelUsed: executedModel,
           streamed: false,
           cacheHit: Boolean(result.timing?.cacheHit),
-          ttftMs: result.timing?.ttftMs ?? 0,
+          ttftMs: result.timing?.ttftMs ?? totalMs,
           firstSentenceMs: result.timing?.firstSentenceMs ?? null,
-          totalMs: result.timing?.totalMs ?? 0,
+          totalMs,
           status: 'ok',
+        });
+
+        logDiagnosticEvent({
+          requestId,
+          route: '/api/chat',
+          model: executedModel,
+          startTimeIso,
+          ttftMs: result.timing?.ttftMs ?? totalMs,
+          totalMs,
+          httpStatus: 200,
+          geminiErrorCode: null,
+          outcome: isStreamFallback ? 'completed_via_fallback' : 'completed',
         });
 
         res.json({
@@ -446,16 +516,28 @@ export function createApiApp(): express.Express {
         });
       } catch (err) {
         const formatted = formatGeminiErrorMessage(err);
+        const totalMs = Date.now() - startedAt;
         recordResponseMetric({
           endpoint: '/api/chat',
           taskType: 'error',
-          modelUsed: 'unknown',
+          modelUsed: executedModel,
           streamed: false,
           cacheHit: false,
           ttftMs: 0,
           firstSentenceMs: null,
-          totalMs: 0,
+          totalMs,
           status: formatted.errorCode === 'TIMEOUT' ? 'timeout' : 'error',
+        });
+        logDiagnosticEvent({
+          requestId,
+          route: '/api/chat',
+          model: executedModel,
+          startTimeIso,
+          ttftMs: null,
+          totalMs,
+          httpStatus: formatted.status,
+          geminiErrorCode: formatted.errorCode,
+          outcome: 'failed',
         });
         sendFormattedError(res, formatted);
       }
@@ -468,7 +550,9 @@ export function createApiApp(): express.Express {
     upload.array('files', 3),
     asyncHandler(async (req, res) => {
       const ip = getClientIp(req);
+      const requestId = createRequestId();
       const startedAt = Date.now();
+      const startTimeIso = new Date(startedAt).toISOString();
       const body = (req.body || {}) as Record<string, unknown>;
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
       const requestedMode = typeof body.mode === 'string' ? body.mode : 'auto';
@@ -477,6 +561,17 @@ export function createApiApp(): express.Express {
         body.actionType === 'continue' || body.actionType === 'regenerate' ? body.actionType : 'normal';
 
       if (!prompt && (!req.files || (req.files as Express.Multer.File[]).length === 0)) {
+        logDiagnosticEvent({
+          requestId,
+          route: '/api/chat/stream',
+          model: 'none',
+          startTimeIso,
+          ttftMs: null,
+          totalMs: Date.now() - startedAt,
+          httpStatus: 400,
+          geminiErrorCode: 'MISSING_INPUT',
+          outcome: 'failed_validation',
+        });
         res.status(400).json({
           success: false,
           message: 'Missing prompt or attachment',
@@ -574,19 +669,29 @@ export function createApiApp(): express.Express {
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
       res.setHeader('X-Accel-Buffering', 'no');
+      res.setHeader('X-Request-Id', requestId);
       if (typeof (res as { flushHeaders?: () => void }).flushHeaders === 'function') {
         (res as { flushHeaders: () => void }).flushHeaders();
       }
 
       const writeEvent = (event: string, payload: unknown) => {
-        if (res.writableEnded) return;
+        if (res.writableEnded || res.destroyed) return;
         res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
       };
 
+      // NOTE: Listen on `res` (NOT `req`) because Node 22 emits `req.close` once multipart body finishes reading!
       let clientClosed = false;
-      req.on('close', () => {
-        clientClosed = true;
+      res.on('close', () => {
+        if (!res.writableFinished) {
+          clientClosed = true;
+        }
       });
+
+      writeEvent('status', { stage: 'Connecting to Madhu AI...', requestId });
+
+      let firstChunkMs: number | null = null;
+      let streamCompleted = false;
+      let executedModel = 'auto';
 
       try {
         await withGeminiConcurrencySlot(async () => {
@@ -602,23 +707,32 @@ export function createApiApp(): express.Express {
           for await (const ev of gen) {
             if (clientClosed) break;
             if (ev.type === 'status') {
-              writeEvent('status', { stage: ev.stage });
+              writeEvent('status', { stage: ev.stage, requestId });
             } else if (ev.type === 'chunk') {
+              if (firstChunkMs === null) {
+                firstChunkMs = Math.max(1, Date.now() - startedAt);
+              }
               writeEvent('chunk', { delta: ev.delta });
             } else if (ev.type === 'done') {
+              executedModel = ev.result.modelMeta?.modelUsed || 'auto';
+              const totalMs = ev.result.timing?.totalMs ?? Date.now() - startedAt;
+              const ttftMs = ev.result.timing?.ttftMs ?? firstChunkMs ?? totalMs;
+
               recordResponseMetric({
                 endpoint: '/api/chat/stream',
                 taskType: ev.result.taskType,
-                modelUsed: ev.result.modelMeta?.modelUsed || 'auto',
+                modelUsed: executedModel,
                 streamed: true,
                 cacheHit: Boolean(ev.result.timing?.cacheHit),
-                ttftMs: ev.result.timing?.ttftMs ?? Date.now() - startedAt,
+                ttftMs,
                 firstSentenceMs: ev.result.timing?.firstSentenceMs ?? null,
-                totalMs: ev.result.timing?.totalMs ?? Date.now() - startedAt,
+                totalMs,
                 status: 'ok',
               });
+
               writeEvent('done', {
                 ...ev.result,
+                requestId,
                 attachments: parsedAttachments.map((a) => ({
                   filename: a.filename,
                   extension: a.extension,
@@ -633,27 +747,68 @@ export function createApiApp(): express.Express {
                   unlimited: quota.unlimited,
                 },
               });
+              streamCompleted = true;
+
+              logDiagnosticEvent({
+                requestId,
+                route: '/api/chat/stream',
+                model: executedModel,
+                startTimeIso,
+                ttftMs,
+                totalMs,
+                httpStatus: 200,
+                geminiErrorCode: null,
+                outcome: 'stream_completed',
+              });
             }
           }
         });
+
+        if (clientClosed && !streamCompleted) {
+          logDiagnosticEvent({
+            requestId,
+            route: '/api/chat/stream',
+            model: executedModel,
+            startTimeIso,
+            ttftMs: firstChunkMs,
+            totalMs: Date.now() - startedAt,
+            httpStatus: 499,
+            geminiErrorCode: 'CLIENT_ABORTED',
+            outcome: 'stream_aborted_by_client',
+          });
+        }
       } catch (err) {
         const formatted = formatGeminiErrorMessage(err);
+        const totalMs = Date.now() - startedAt;
         recordResponseMetric({
           endpoint: '/api/chat/stream',
           taskType: classification.taskType,
-          modelUsed: 'unknown',
+          modelUsed: executedModel,
           streamed: true,
           cacheHit: false,
-          ttftMs: 0,
+          ttftMs: firstChunkMs ?? 0,
           firstSentenceMs: null,
-          totalMs: Date.now() - startedAt,
+          totalMs,
           status: formatted.errorCode === 'TIMEOUT' ? 'timeout' : 'error',
         });
+        logDiagnosticEvent({
+          requestId,
+          route: '/api/chat/stream',
+          model: executedModel,
+          startTimeIso,
+          ttftMs: firstChunkMs,
+          totalMs,
+          httpStatus: formatted.status,
+          geminiErrorCode: formatted.errorCode,
+          outcome: 'stream_failed',
+        });
         writeEvent('error', {
+          requestId,
           message: formatted.error,
           retryable: formatted.retryable,
           errorCode: formatted.errorCode,
           retryAfterSec: formatted.retryAfterSec,
+          httpStatus: formatted.status,
         });
       } finally {
         if (!res.writableEnded) {
