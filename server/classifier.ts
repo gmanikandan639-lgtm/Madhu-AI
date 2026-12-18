@@ -486,7 +486,7 @@ export function classifyPrompt(
 
   // LIVE WEATHER INTELLIGENCE
   if (
-    /\b(weather|temperature|rain\s+forecast|will\s+it\s+rain|humidity|forecast|monsoon|cyclone|heatwave|uv\s+index|climate\s+now|weather\s+alert)\b/.test(
+    /\b(weather|temperature|rain\s+forecast|will\s+it\s+rain|is\s+it\s+raining|raining\s+in|how\s+hot\s+is|wind\s+speed|humidity|forecast|monsoon|cyclone|heatwave|uv\s+index|climate\s+now|climate\s+today|climate\s+in|weather\s+alert)\b/.test(
       lower
     ) ||
     /(வானிலை|மழை|வெப்பநிலை)/.test(prompt)
@@ -524,7 +524,7 @@ export function classifyPrompt(
 
   // LIVE NEWS & ANNOUNCEMENTS
   if (
-    /\b(latest\s+news|today'?s?\s+news|breaking\s+news|news\s+updates|india\s+news|world\s+news|business\s+news|tech(?:nology)?\s+news|sports\s+news|government\s+announcement|pib\s+release|headlines\s+today)\b/.test(
+    /\b(latest\s+news|today'?s?\s+news|breaking\s+news|news\s+updates|(?:tech(?:nology)?|ai|software|business|india|world)\s+(?:news|updates)|sports\s+news|government\s+announcement|pib\s+release|headlines\s+today)\b/.test(
       lower
     ) ||
     /(இன்றைய\s+செய்திகள்|புதிய\s+செய்தி|செய்திகள்)/.test(prompt)
@@ -602,7 +602,7 @@ export function classifyPrompt(
 
   // LIVE WEB RESEARCH (current events, policies, company/product research, latest developments)
   if (
-    /\b(today|right\s+now|currently|latest|recent|2025|2026|current\s+price|current\s+rate|who\s+is\s+the\s+current|company\s+details|about\s+company|government\s+scheme|circular|notification|regulation|policy|search\s+online|web\s+search|look\s+up|find\s+out\s+current)\b/.test(
+    /\b(today|right\s+now|currently|latest|recent|2025|2026|current\s+price|current\s+rate|who\s+is\s+the\s+current|company\s+(?:details|info|information|news|updates)|about\s+(?:a\s+)?company|government\s+scheme|circular|notification|regulation|policy|search\s+online|web\s+search|look\s+up|find\s+(?:out\s+)?(?:current|latest))\b/.test(
       lower
     ) ||
     /(தற்போதைய|இப்போது|சமீபத்திய|இன்று)/.test(prompt)

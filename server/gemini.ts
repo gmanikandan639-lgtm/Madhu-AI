@@ -8,7 +8,11 @@ import {
 import type { MadhuTaskType, TaskClassification } from './classifier.ts';
 import type { ParsedAttachment } from './fileParser.ts';
 import { fetchLiveCricketData, type LiveCricketCard } from './services/cricketService.ts';
-import { fetchLiveWeatherData, type LiveWeatherCard } from './services/weatherService.ts';
+import {
+  fetchLiveWeatherData,
+  WeatherProviderError,
+  type LiveWeatherCard,
+} from './services/weatherService.ts';
 import {
   fetchLiveCurrencyConversion,
   parseCurrencyQuery,
@@ -16,6 +20,7 @@ import {
 } from './services/financeService.ts';
 import {
   runGoogleSearchGroundedQuery,
+  WebSearchProviderError,
   type GroundingPayload,
 } from './services/webSearchService.ts';
 import { getCachedValue, setCachedValue } from './services/cache.ts';
@@ -89,6 +94,7 @@ export type GeminiErrorCategory =
   | 'PERMISSION_ERROR'
   | 'INVALID_REQUEST'
   | 'MODEL_NOT_FOUND'
+  | 'LIVE_PROVIDER_ERROR'
   | 'UNKNOWN';
 
 export class GeminiServiceError extends Error {
@@ -294,6 +300,16 @@ export function classifyGeminiError(err: unknown): {
       httpStatus: err.httpStatus,
       retryable: err.retryable,
       upstreamStatus: err.upstreamStatus,
+      cleanMessage: err.message,
+    };
+  }
+
+  if (err instanceof WeatherProviderError || err instanceof WebSearchProviderError) {
+    return {
+      category: 'LIVE_PROVIDER_ERROR',
+      httpStatus: err.status >= 400 && err.status < 600 ? err.status : 502,
+      retryable: err.status !== 404,
+      upstreamStatus: err.status,
       cleanMessage: err.message,
     };
   }
@@ -848,68 +864,111 @@ export async function generateMadhuResponse(params: {
       : undefined;
 
   if (classification.requiresLiveData && actionType !== 'continue') {
-    // 1) LIVE WEATHER (Open-Meteo + Gemini summary)
+    // 1) LIVE WEATHER (Open-Meteo + wttr.in backup + verified timestamp & source)
     if (classification.taskType === 'live_weather') {
-      try {
-        const weatherCard = await fetchLiveWeatherData(prompt);
-        const { response, meta } = await generateTextResilient({
-          contents: [
-            {
-              text: `User Weather Question: ${prompt}
+      const weatherCard = await fetchLiveWeatherData(prompt);
+      const deterministicFallbackMarkdown = [
+        `### ${weatherCard.locationName}${weatherCard.country ? `, ${weatherCard.country}` : ''} — Live Weather`,
+        `- **Condition:** ${weatherCard.condition}`,
+        `- **Temperature:** ${weatherCard.temperatureC}°C (Feels like ${weatherCard.feelsLikeC}°C)`,
+        `- **Humidity:** ${weatherCard.humidityPct}% · **Wind:** ${weatherCard.windKmh} km/h · **Precipitation:** ${weatherCard.precipitationMm} mm`,
+        weatherCard.rainChanceTodayPct !== undefined
+          ? `- **Rain Probability Today:** ${weatherCard.rainChanceTodayPct}%`
+          : '',
+        weatherCard.advisory ? `- **Advisory:** ${weatherCard.advisory}` : '',
+        '',
+        weatherCard.dailyForecast.length > 0
+          ? `| Date | Condition | Low / High | Rain Chance |\n|---|---|---|---|\n${weatherCard.dailyForecast
+              .map((d) => `| ${d.date} | ${d.condition} | ${d.minC}° / ${d.maxC}°C | ${d.rainProbPct}% |`)
+              .join('\n')}`
+          : '',
+        '',
+        `_Source: [${weatherCard.providerName}](${weatherCard.sourceUrl}) · Retrieved: ${weatherCard.lastUpdatedIso}_`,
+      ]
+        .filter(Boolean)
+        .join('\n');
 
-Verified Live Weather Data (retrieved at ${weatherCard.lastUpdatedIso} from ${weatherCard.providerName}):
+      const configured = getConfiguredGeminiModels();
+      const weatherSummaryModel =
+        isModelInCooldown(configured.primaryModel) && configured.fallbackModel
+          ? configured.fallbackModel
+          : configured.fallbackModel || configured.primaryModel;
+
+      let replyMarkdown = deterministicFallbackMarkdown;
+      let modelMeta: ModelExecutionMeta = {
+        primaryModel: configured.primaryModel,
+        modelUsed: weatherSummaryModel,
+        fallbackUsed: weatherSummaryModel !== configured.primaryModel,
+        attempts: 1,
+      };
+      let toolNotice: string | undefined;
+
+      try {
+        const summaryRes = await generateTextResilient(
+          {
+            contents: [
+              {
+                text: `User Weather Question: ${prompt}
+
+Verified Live Weather Data (retrieved at ${weatherCard.lastUpdatedIso} from ${weatherCard.providerName}, observation time: ${weatherCard.observationTime || 'current'}):
 ${JSON.stringify(weatherCard, null, 2)}
 
 Instructions:
-- Summarize current temperature, feels-like, condition, humidity, wind, precipitation, rain probability, and any advisory cleanly using headings and a compact 4-day forecast Markdown table.
+- Answer directly using ONLY the verified weather values above (location, current temperature, feels-like, condition, humidity, wind speed, rain probability, and 4-day forecast Markdown table).
+- Include the data source (${weatherCard.providerName}) and retrieval timestamp (${weatherCard.lastUpdatedIso}) clearly.
 - Match the user's language (${preferredLanguage && preferredLanguage !== 'Auto' ? preferredLanguage : 'same language as prompt'}).
-- Rely strictly on the retrieved figures above.`,
-            },
-          ],
-          config: {
-            systemInstruction: `${MADHU_CORE_PERSONA}
-You are presenting verified real-time weather retrieved from Open-Meteo. Never invent temperatures or forecast rows.`,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
-        return {
-          taskType: 'live_weather',
-          taskLabel: classification.taskLabel,
-          suggestedTitle: `${weatherCard.locationName} Weather`,
-          replyMarkdown: (response.text ?? '').trim() || `Current weather in **${weatherCard.locationName}**: **${weatherCard.temperatureC}°C**, ${weatherCard.condition}, Humidity ${weatherCard.humidityPct}%.`,
-          modelMeta: meta,
-          liveData: { weatherCard },
-          grounding: {
-            searchEngine: 'open_meteo',
-            retrievedAtIso: weatherCard.lastUpdatedIso,
-            sources: [
-              {
-                title: weatherCard.providerName,
-                url: weatherCard.sourceUrl,
-                domain: 'open-meteo.com',
+- Never invent figures.`,
               },
             ],
-            searchQueries: [],
-            searchSuggestions: [],
+            config: {
+              systemInstruction: `${MADHU_CORE_PERSONA}
+You are presenting verified real-time weather retrieved from ${weatherCard.providerName}. Never invent temperatures or forecast rows.`,
+              ...(weatherSummaryModel !== 'gemini-3.5-flash-lite'
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+            },
           },
-        };
+          {
+            primaryModel: weatherSummaryModel,
+            fallbackModel:
+              weatherSummaryModel !== configured.primaryModel
+                ? configured.primaryModel
+                : configured.fallbackModel,
+          }
+        );
+        const generated = (summaryRes.response.text ?? '').trim();
+        if (generated) {
+          replyMarkdown = generated;
+          modelMeta = summaryRes.meta;
+        }
       } catch {
-        // Fallback to Google Search grounding if Open-Meteo geocoding could not resolve location
-        const grounded = await runGoogleSearchGroundedQuery({
-          prompt,
-          historyTranscript,
-          preferredLanguage,
-          domainFocus: 'research',
-        });
-        return {
-          taskType: 'live_weather',
-          taskLabel: classification.taskLabel,
-          suggestedTitle: prompt.slice(0, 56) || 'Weather Forecast',
-          replyMarkdown: grounded.replyMarkdown,
-          grounding: grounded.grounding,
-          modelMeta: grounded.modelMeta,
-        };
+        toolNotice =
+          'Live weather readings retrieved directly from provider telemetry; AI narrative summary fell back to verified direct formatting.';
       }
+
+      const sourceDomain = weatherCard.sourceUrl.includes('wttr.in') ? 'wttr.in' : 'open-meteo.com';
+      return {
+        taskType: 'live_weather',
+        taskLabel: classification.taskLabel,
+        suggestedTitle: `${weatherCard.locationName} Weather`,
+        replyMarkdown,
+        ...(toolNotice ? { toolNotice } : {}),
+        modelMeta,
+        liveData: { weatherCard },
+        grounding: {
+          searchEngine: 'open_meteo',
+          retrievedAtIso: weatherCard.lastUpdatedIso,
+          sources: [
+            {
+              title: weatherCard.providerName,
+              url: weatherCard.sourceUrl,
+              domain: sourceDomain,
+            },
+          ],
+          searchQueries: [],
+          searchSuggestions: [],
+        },
+      };
     }
 
     // 2) LIVE FINANCE & CURRENCY CONVERSION
@@ -1656,14 +1715,17 @@ Respond directly with clean, helpful Markdown right away:
             ? 'medium'
             : 'low';
 
-      const stream = await ai.interactions.create({
-        model: candidateModel,
-        input: interactionInput,
-        system_instruction: systemInstruction,
-        generation_config: { thinking_level: thinkingLevelStr },
-        stream: true,
-        store: false,
-      });
+      const stream = await ai.interactions.create(
+        {
+          model: candidateModel,
+          input: interactionInput,
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: thinkingLevelStr },
+          stream: true,
+          store: false,
+        },
+        { maxRetries: 0, timeout: 18000 }
+      );
 
       for await (const event of stream) {
         if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {

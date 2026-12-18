@@ -24,6 +24,7 @@ import {
   type ChatTurn,
 } from './gemini.ts';
 import { fetchLiveCricketData, isCricketApiConfigured } from './services/cricketService.ts';
+import { fetchLiveWeatherData } from './services/weatherService.ts';
 import {
   loadVoicePreferencesFromServer,
   saveVoicePreferencesToServer,
@@ -186,6 +187,17 @@ function formatGeminiErrorMessage(err: unknown): {
     };
   }
 
+  if (classified.category === 'LIVE_PROVIDER_ERROR') {
+    return {
+      status: classified.httpStatus >= 400 && classified.httpStatus < 600 ? classified.httpStatus : 502,
+      message: 'Live data provider error',
+      error: classified.cleanMessage,
+      retryable: classified.retryable,
+      errorCode: 'LIVE_PROVIDER_ERROR',
+      retryAfterSec: 3,
+    };
+  }
+
   return {
     status: 500,
     message: 'Unable to process your request',
@@ -260,7 +272,8 @@ export function createApiApp(): express.Express {
         concurrency: getConcurrencyStats(),
         liveCapabilities: {
           googleSearchGrounding: Boolean(process.env.GEMINI_API_KEY),
-          liveWeather: 'open-meteo',
+          liveWeather: 'open-meteo+wttr.in',
+          liveWebSearch: 'google_search+live_web_feeds',
           liveCurrency: 'exchange-rate-api+frankfurter',
           liveCricketApiConfigured: isCricketApiConfigured(),
         },
@@ -288,6 +301,26 @@ export function createApiApp(): express.Express {
       data: summary,
     });
   });
+
+  app.get(
+    '/api/live/weather',
+    asyncHandler(async (req, res) => {
+      const city = typeof req.query.city === 'string' && req.query.city.trim()
+        ? req.query.city.trim().slice(0, 80)
+        : 'Chennai';
+      try {
+        const card = await fetchLiveWeatherData(`weather in ${city}`);
+        res.json({
+          success: true,
+          message: `Live weather retrieved from ${card.providerName}`,
+          data: card,
+        });
+      } catch (err) {
+        const formatted = formatGeminiErrorMessage(err);
+        sendFormattedError(res, formatted);
+      }
+    })
+  );
 
   app.get(
     '/api/live/cricket',

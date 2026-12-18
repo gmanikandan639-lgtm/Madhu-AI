@@ -112,6 +112,7 @@ export interface LiveWeatherCard {
   }>;
   providerName: string;
   sourceUrl: string;
+  observationTime?: string;
   lastUpdatedIso: string;
 }
 

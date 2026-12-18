@@ -377,6 +377,28 @@ export const WeatherLiveView: React.FC<{ card: LiveWeatherCard }> = ({ card }) =
           </table>
         </div>
       )}
+
+      <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+        <span>
+          Source:{' '}
+          {isSafeHttpUrl(card.sourceUrl) ? (
+            <a
+              href={card.sourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+            >
+              {card.providerName}
+            </a>
+          ) : (
+            <span className="font-medium">{card.providerName}</span>
+          )}
+        </span>
+        <span className="tabular-nums">
+          {card.observationTime ? `Observed ${card.observationTime} · ` : ''}
+          Retrieved {formatDisplayTime(card.lastUpdatedIso)}
+        </span>
+      </div>
     </div>
   );
 };

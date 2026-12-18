@@ -10,6 +10,18 @@ import {
 } from '../gemini.ts';
 import { getCachedValue, setCachedValue } from './cache.ts';
 
+export class WebSearchProviderError extends Error {
+  readonly status: number;
+  readonly provider: string;
+
+  constructor(message: string, opts?: { status?: number; provider?: string }) {
+    super(message);
+    this.name = 'WebSearchProviderError';
+    this.status = opts?.status ?? 502;
+    this.provider = opts?.provider ?? 'web-search';
+  }
+}
+
 export interface GroundedSourceLink {
   title: string;
   url: string;
@@ -226,6 +238,138 @@ async function fetchPreciousMetalSpotInr(): Promise<{
   }
 }
 
+function cleanWebSearchKeywords(
+  prompt: string,
+  domainFocus: 'cricket' | 'finance' | 'news' | 'research'
+): { query: string; isGenericCompanyPrompt: boolean } {
+  const raw = prompt.replace(/[?!.]+$/g, '').trim();
+  const isGenericCompanyPrompt = /\babout\s+(?:a|any)\s+company\s*$/i.test(raw);
+
+  if (isGenericCompanyPrompt) {
+    return {
+      query: 'major corporate business earnings company news',
+      isGenericCompanyPrompt: true,
+    };
+  }
+
+  const stripped = raw
+    .replace(
+      /^(?:what\s+is|what\s+are|tell\s+me|explain|show\s+me|check|get|find|search|look\s+up)\s+/i,
+      ''
+    )
+    .replace(
+      /\b(?:current|today'?s|right\s+now|now|please|the|latest\s+(?:news|update|updates|info|information)\s+(?:on|about)|information\s+about|details\s+about|a\s+company)\b/gi,
+      ' '
+    )
+    .replace(/[—:-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let query = stripped || raw;
+  if (domainFocus === 'cricket' && !/\blive\b/i.test(query)) {
+    query = `${query} live score`;
+  }
+  return {
+    query: query.slice(0, 110),
+    isGenericCompanyPrompt: false,
+  };
+}
+
+async function fetchHackerNewsTechFeed(query: string): Promise<FeedEvidenceItem[]> {
+  const cacheKey = `hn:${query.toLowerCase()}`;
+  const cached = getCachedValue<FeedEvidenceItem[]>(cacheKey);
+  if (cached) return cached;
+
+  const url = `https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(query)}&tags=story&hitsPerPage=6`;
+  const res = await fetch(url, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(4500),
+  });
+  if (!res.ok) {
+    throw new Error(`Hacker News API returned HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as {
+    hits?: Array<{
+      title?: string;
+      url?: string;
+      story_url?: string;
+      objectID?: string;
+      created_at?: string;
+      points?: number;
+      author?: string;
+    }>;
+  };
+  const items: FeedEvidenceItem[] = [];
+  for (const hit of json.hits || []) {
+    const title = (hit.title || '').trim();
+    const targetUrl =
+      sanitizeHttpUrl(hit.url || hit.story_url) ||
+      (hit.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : null);
+    if (!title || !targetUrl) continue;
+    items.push({
+      title,
+      url: targetUrl,
+      publisher: extractDomain(targetUrl, 'Hacker News'),
+      publishedAt: hit.created_at,
+      summary: typeof hit.points === 'number' ? `${hit.points} points on Hacker News` : undefined,
+    });
+  }
+  setCachedValue(cacheKey, items, 90_000);
+  return items;
+}
+
+async function fetchWikipediaEntityFeed(query: string): Promise<FeedEvidenceItem[]> {
+  const clean = query.replace(/\b(company|latest|news|updates|stock|share\s+price)\b/gi, '').trim();
+  if (!clean || clean.length < 2) return [];
+  const cacheKey = `wiki:${clean.toLowerCase()}`;
+  const cached = getCachedValue<FeedEvidenceItem[]>(cacheKey);
+  if (cached) return cached;
+
+  const openSearchUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(clean)}&limit=2&namespace=0&format=json`;
+  const res = await fetch(openSearchUrl, {
+    headers: { 'User-Agent': 'MadhuAssistant/1.0 (https://open-meteo.com)', Accept: 'application/json' },
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!res.ok) {
+    throw new Error(`Wikipedia lookup returned HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as [string, string[], string[], string[]];
+  const titles = data?.[1] || [];
+  const urls = data?.[3] || [];
+  const items: FeedEvidenceItem[] = [];
+
+  for (let i = 0; i < Math.min(2, titles.length); i++) {
+    const pageTitle = titles[i];
+    const pageUrl = sanitizeHttpUrl(urls[i]);
+    if (!pageTitle || !pageUrl) continue;
+    let summaryText: string | undefined;
+    try {
+      const sumRes = await fetch(
+        `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(pageTitle)}`,
+        {
+          headers: { 'User-Agent': 'MadhuAssistant/1.0', Accept: 'application/json' },
+          signal: AbortSignal.timeout(3500),
+        }
+      );
+      if (sumRes.ok) {
+        const sumJson = (await sumRes.json()) as { extract?: string };
+        if (sumJson.extract) summaryText = sumJson.extract.slice(0, 320);
+      }
+    } catch {
+      // keep title + link even if summary times out
+    }
+    items.push({
+      title: `${pageTitle} — Wikipedia Verified Profile`,
+      url: pageUrl,
+      publisher: 'Wikipedia',
+      summary: summaryText,
+    });
+  }
+
+  setCachedValue(cacheKey, items, 10 * 60_000);
+  return items;
+}
+
 async function runLiveWebFeedsFallback(params: {
   prompt: string;
   historyTranscript?: string;
@@ -238,22 +382,31 @@ async function runLiveWebFeedsFallback(params: {
   const hl = isTamil ? 'ta' : 'en-IN';
   const ceid = isTamil ? 'IN:ta' : 'IN:en';
 
-  const rawCleanQuery = params.prompt.replace(/[?!.]+$/g, '').trim();
-  const conciseKeywords = rawCleanQuery
-    .replace(/^(what\s+is|what\s+are|tell\s+me|explain|show\s+me|check|get)\s+/i, '')
-    .replace(/\b(current|today'?s|now|please|the|latest\s+update\s+on)\b/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const rssQuery =
-    params.domainFocus === 'cricket' && !/\blive\b/i.test(conciseKeywords)
-      ? `${conciseKeywords || rawCleanQuery} live score`
-      : conciseKeywords || rawCleanQuery;
-  const cleanSearchQuery = rssQuery.slice(0, 110);
+  const { query: cleanSearchQuery, isGenericCompanyPrompt } = cleanWebSearchKeywords(
+    params.prompt,
+    params.domainFocus
+  );
   const gnewsUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(cleanSearchQuery)}&hl=${hl}&gl=${gl}&ceid=${ceid}`;
 
   const feedTasks: Array<Promise<{ tag: string; items: FeedEvidenceItem[] }>> = [
     fetchRssFeed(gnewsUrl, 'Google News', 8).then((items) => ({ tag: 'news_search', items })),
   ];
+
+  if (
+    params.domainFocus === 'news' ||
+    params.domainFocus === 'research' ||
+    /\b(tech|technology|ai|software|chip|cloud|startup|developer|compute|model)\b/i.test(lower)
+  ) {
+    feedTasks.push(
+      fetchHackerNewsTechFeed(cleanSearchQuery).then((items) => ({ tag: 'hacker_news_live', items }))
+    );
+  }
+
+  if (params.domainFocus === 'research' && !isGenericCompanyPrompt) {
+    feedTasks.push(
+      fetchWikipediaEntityFeed(cleanSearchQuery).then((items) => ({ tag: 'wikipedia_entity', items }))
+    );
+  }
 
   if (params.domainFocus === 'cricket') {
     feedTasks.push(
@@ -283,9 +436,14 @@ async function runLiveWebFeedsFallback(params: {
 
   const evidenceSections: string[] = [];
   const sourceMap = new Map<string, GroundedSourceLink>();
+  const feedErrors: string[] = [];
 
   for (const res of feedResults) {
-    if (res.status !== 'fulfilled' || res.value.items.length === 0) continue;
+    if (res.status === 'rejected') {
+      feedErrors.push(res.reason instanceof Error ? res.reason.message : String(res.reason));
+      continue;
+    }
+    if (res.value.items.length === 0) continue;
     const { tag, items } = res.value;
     const lines = items.map((it, idx) => {
       const safe = sanitizeHttpUrl(it.url);
@@ -315,11 +473,18 @@ async function runLiveWebFeedsFallback(params: {
     });
   }
 
+  if (evidenceSections.length === 0 && feedErrors.length > 0) {
+    throw new WebSearchProviderError(
+      `Live internet search providers failed (${feedErrors.slice(0, 3).join('; ')}). Could not retrieve verified current web results.`,
+      { status: 502, provider: 'live-web-feeds' }
+    );
+  }
+
   const retrievedAtIso = new Date().toISOString();
   const evidenceText =
     evidenceSections.length > 0
       ? evidenceSections.join('\n\n')
-      : 'No matching live feed items were returned at this moment.';
+      : 'No matching live feed items were returned for that exact query right now.';
 
   const synthesisPrompt = `${params.historyTranscript ? `Recent context:\n${params.historyTranscript}\n\n` : ''}User Question: ${params.prompt}
 
@@ -332,16 +497,31 @@ Strict Synthesis Rules:
 3. For cricket: if the specifically requested match/series is NOT among the live Cricinfo matches listed above, state that clearly, mention recent verified news items retrieved, and list any ongoing live matches retrieved from ESPNcricinfo without fabricating India's score.
 4. For gold rates: present the international XAU/INR spot benchmark clearly (and explicitly note that retail Chennai jewellery counter rates add import duties, 3% GST, and local Chennai Bullion Association spreads as covered in the retrieved headlines).
 5. For RBI/banking: cite the exact press release titles, dates, and policy takeaways retrieved above.
-6. Format cleanly with Markdown headings, bullet points or comparison tables, highlighted figures, and brief follow-up context. Match the user's language (${isTamil ? 'Tamil / user prompt language' : params.preferredLanguage && params.preferredLanguage !== 'Auto' ? params.preferredLanguage : 'same language as prompt'}).`;
+${isGenericCompanyPrompt ? '6. Note gently at the end that the user can share any specific company name (e.g., Infosys, TCS, Apple, Reliance, Tesla) for a targeted deep-dive while summarizing the latest retrieved corporate updates above.' : '6. Format cleanly with Markdown headings, bullet points or comparison tables, highlighted figures, source attributions, and timestamps.'} Match the user's language (${isTamil ? 'Tamil / user prompt language' : params.preferredLanguage && params.preferredLanguage !== 'Auto' ? params.preferredLanguage : 'same language as prompt'}).`;
 
-  const { response, meta } = await generateTextResilient({
-    contents: synthesisPrompt,
-    config: {
-      systemInstruction:
-        'You are MADHU – Super Intelligent Assistant ("One Assistant. Every Solution."). Synthesize verified live feed data into clear, structured, factual answers without inventing facts.',
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+  const configured = getConfiguredGeminiModels();
+  const synthesisPrimary =
+    isModelInCooldown(configured.primaryModel) && configured.fallbackModel
+      ? configured.fallbackModel
+      : configured.fallbackModel || configured.primaryModel;
+
+  const { response, meta } = await generateTextResilient(
+    {
+      contents: synthesisPrompt,
+      config: {
+        systemInstruction:
+          'You are MADHU – Super Intelligent Assistant ("One Assistant. Every Solution."). Synthesize verified live feed data into clear, structured, factual answers without inventing facts.',
+        ...(synthesisPrimary !== 'gemini-3.5-flash-lite'
+          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+          : {}),
+      },
     },
-  });
+    {
+      primaryModel: synthesisPrimary,
+      fallbackModel:
+        synthesisPrimary !== configured.primaryModel ? configured.primaryModel : configured.fallbackModel,
+    }
+  );
 
   const searchQueries = [cleanSearchQuery];
   return {
@@ -411,13 +591,16 @@ Strict Grounding & Quality Rules:
   for (let i = 0; i < modelCandidates.length; i++) {
     const model = modelCandidates[i];
     try {
-      const interaction = await ai.interactions.create({
-        model,
-        input: inputText,
-        system_instruction: systemInstruction,
-        tools: [{ type: 'google_search' }],
-        store: false,
-      });
+      const interaction = await ai.interactions.create(
+        {
+          model,
+          input: inputText,
+          system_instruction: systemInstruction,
+          tools: [{ type: 'google_search' }],
+          store: false,
+        },
+        { maxRetries: 0, timeout: 12000 }
+      );
 
       const replyMarkdown = (interaction.output_text ?? '').trim();
       const sourceMap = new Map<string, GroundedSourceLink>();
@@ -496,14 +679,12 @@ Strict Grounding & Quality Rules:
       if (
         model === primaryModel &&
         fallbackModel &&
-        classified.category === 'RATE_LIMIT_429' &&
-        (rawMsg.includes('PerDay') || rawMsg.includes('limit: 0'))
+        ((classified.category === 'RATE_LIMIT_429' && /per\s*day|rate limit|limit:\s*0|quota/i.test(rawMsg)) ||
+          classified.category === 'TIMEOUT')
       ) {
         markModelCooldown(primaryModel, 5 * 60_000);
       }
 
-      // If Google Search grounding itself hits quota/permission/429/503/timeout,
-      // immediately fall back to verified server-side live web feeds + Gemini synthesis
       const isQuotaExhausted =
         classified.category === 'RATE_LIMIT_429' || classified.category === 'PERMISSION_ERROR';
 

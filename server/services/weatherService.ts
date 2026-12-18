@@ -1,5 +1,17 @@
 import { getCachedValue, setCachedValue } from './cache.ts';
 
+export class WeatherProviderError extends Error {
+  readonly status: number;
+  readonly provider: string;
+
+  constructor(message: string, opts?: { status?: number; provider?: string }) {
+    super(message);
+    this.name = 'WeatherProviderError';
+    this.status = opts?.status ?? 502;
+    this.provider = opts?.provider ?? 'weather-provider';
+  }
+}
+
 export interface LiveWeatherCard {
   locationName: string;
   country?: string;
@@ -23,6 +35,7 @@ export interface LiveWeatherCard {
   }>;
   providerName: string;
   sourceUrl: string;
+  observationTime?: string;
   lastUpdatedIso: string;
 }
 
@@ -92,12 +105,20 @@ export function extractCityFromWeatherPrompt(prompt: string): string {
   return 'Chennai';
 }
 
-export async function fetchLiveWeatherData(prompt: string): Promise<LiveWeatherCard> {
-  const cityQuery = extractCityFromWeatherPrompt(prompt);
-  const cacheKey = `weather:${cityQuery.toLowerCase()}`;
-  const cached = getCachedValue<LiveWeatherCard>(cacheKey);
-  if (cached) return cached;
+function computeWeatherAdvisory(tempC: number, feelsLikeC: number, windKmh: number, rainChanceTodayPct?: number, wmoCode = 0): string | undefined {
+  if ((rainChanceTodayPct ?? 0) >= 65 || wmoCode >= 63) {
+    return 'High rain probability today — carry rain protection and allow extra travel time.';
+  }
+  if (tempC >= 38 || feelsLikeC >= 41) {
+    return 'High heat advisory — stay hydrated and avoid prolonged direct sun during midday.';
+  }
+  if (windKmh >= 40) {
+    return 'Strong winds expected — exercise caution outdoors and near coastal areas.';
+  }
+  return undefined;
+}
 
+async function fetchOpenMeteoWeather(cityQuery: string): Promise<LiveWeatherCard> {
   let locationName = cityQuery;
   let country = '';
   let lat: number | undefined;
@@ -113,14 +134,20 @@ export async function fetchLiveWeatherData(prompt: string): Promise<LiveWeatherC
     const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cityQuery)}&count=1&language=en&format=json`;
     const geoRes = await fetch(geoUrl, { signal: AbortSignal.timeout(6000) });
     if (!geoRes.ok) {
-      throw new Error(`Weather geocoding service returned HTTP ${geoRes.status}`);
+      throw new WeatherProviderError(`Open-Meteo geocoding returned HTTP ${geoRes.status}`, {
+        status: geoRes.status,
+        provider: 'open-meteo-geocoding',
+      });
     }
     const geoJson = (await geoRes.json()) as {
       results?: Array<{ name: string; country?: string; latitude: number; longitude: number }>;
     };
     const top = geoJson.results?.[0];
     if (!top) {
-      throw new Error(`Could not find geographic coordinates for "${cityQuery}".`);
+      throw new WeatherProviderError(`Location "${cityQuery}" was not found by Open-Meteo geocoding.`, {
+        status: 404,
+        provider: 'open-meteo-geocoding',
+      });
     }
     locationName = top.name;
     country = top.country || '';
@@ -136,12 +163,16 @@ export async function fetchLiveWeatherData(prompt: string): Promise<LiveWeatherC
 
   const wRes = await fetch(forecastUrl, { signal: AbortSignal.timeout(7000) });
   if (!wRes.ok) {
-    throw new Error(`Live weather provider returned HTTP ${wRes.status}`);
+    throw new WeatherProviderError(`Open-Meteo forecast API returned HTTP ${wRes.status}`, {
+      status: wRes.status,
+      provider: 'open-meteo',
+    });
   }
 
   const data = (await wRes.json()) as {
     timezone?: string;
     current?: {
+      time?: string;
       temperature_2m?: number;
       apparent_temperature?: number;
       relative_humidity_2m?: number;
@@ -158,8 +189,15 @@ export async function fetchLiveWeatherData(prompt: string): Promise<LiveWeatherC
     };
   };
 
-  const cur = data.current || {};
-  const tempC = Number(cur.temperature_2m ?? 0);
+  if (!data.current || typeof data.current.temperature_2m !== 'number') {
+    throw new WeatherProviderError('Open-Meteo returned an incomplete current weather payload.', {
+      status: 502,
+      provider: 'open-meteo',
+    });
+  }
+
+  const cur = data.current;
+  const tempC = Number(cur.temperature_2m);
   const feelsLikeC = Number(cur.apparent_temperature ?? tempC);
   const humidityPct = Number(cur.relative_humidity_2m ?? 0);
   const windKmh = Number(cur.wind_speed_10m ?? 0);
@@ -177,16 +215,9 @@ export async function fetchLiveWeatherData(prompt: string): Promise<LiveWeatherC
   }));
 
   const rainChanceTodayPct = dailyForecast[0]?.rainProbPct;
-  let advisory: string | undefined;
-  if ((rainChanceTodayPct ?? 0) >= 65 || code >= 63) {
-    advisory = 'High rain probability today — carry rain protection and allow extra travel time.';
-  } else if (tempC >= 38 || feelsLikeC >= 41) {
-    advisory = 'High heat advisory — stay hydrated and avoid prolonged direct sun during midday.';
-  } else if (windKmh >= 40) {
-    advisory = 'Strong winds expected — exercise caution outdoors and near coastal areas.';
-  }
+  const advisory = computeWeatherAdvisory(tempC, feelsLikeC, windKmh, rainChanceTodayPct, code);
 
-  const card: LiveWeatherCard = {
+  return {
     locationName,
     country,
     latitude: lat,
@@ -203,9 +234,140 @@ export async function fetchLiveWeatherData(prompt: string): Promise<LiveWeatherC
     dailyForecast,
     providerName: 'Open-Meteo Live Weather',
     sourceUrl: 'https://open-meteo.com/',
+    observationTime: cur.time || undefined,
     lastUpdatedIso: new Date().toISOString(),
   };
+}
 
-  setCachedValue(cacheKey, card, 5 * 60_000);
-  return card;
+async function fetchWttrWeatherFallback(cityQuery: string): Promise<LiveWeatherCard> {
+  const url = `https://wttr.in/${encodeURIComponent(cityQuery)}?format=j1`;
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'MadhuAssistant/1.0',
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(6500),
+  });
+  if (!res.ok) {
+    throw new WeatherProviderError(`wttr.in fallback API returned HTTP ${res.status}`, {
+      status: res.status,
+      provider: 'wttr.in',
+    });
+  }
+
+  const json = (await res.json()) as {
+    current_condition?: Array<{
+      temp_C?: string;
+      FeelsLikeC?: string;
+      humidity?: string;
+      windspeedKmph?: string;
+      precipMM?: string;
+      observation_time?: string;
+      localObsDateTime?: string;
+      weatherDesc?: Array<{ value?: string }>;
+    }>;
+    nearest_area?: Array<{
+      areaName?: Array<{ value?: string }>;
+      country?: Array<{ value?: string }>;
+      latitude?: string;
+      longitude?: string;
+    }>;
+    weather?: Array<{
+      date?: string;
+      mintempC?: string;
+      maxtempC?: string;
+      hourly?: Array<{
+        chanceofrain?: string;
+        weatherDesc?: Array<{ value?: string }>;
+      }>;
+    }>;
+  };
+
+  const cur = json.current_condition?.[0];
+  if (!cur || !cur.temp_C) {
+    throw new WeatherProviderError('wttr.in returned an empty weather payload.', {
+      status: 502,
+      provider: 'wttr.in',
+    });
+  }
+
+  const area = json.nearest_area?.[0];
+  const locationName = area?.areaName?.[0]?.value || cityQuery;
+  const country = area?.country?.[0]?.value || '';
+  const lat = Number(area?.latitude ?? 0);
+  const lon = Number(area?.longitude ?? 0);
+  const tempC = Number(cur.temp_C);
+  const feelsLikeC = Number(cur.FeelsLikeC ?? tempC);
+  const humidityPct = Number(cur.humidity ?? 0);
+  const windKmh = Number(cur.windspeedKmph ?? 0);
+  const precipitationMm = Number(cur.precipMM ?? 0);
+  const condition = cur.weatherDesc?.[0]?.value || 'Current conditions';
+
+  const dailyForecast = (json.weather || []).slice(0, 4).map((d) => {
+    const midHour = d.hourly?.[Math.floor((d.hourly?.length || 1) / 2)] || d.hourly?.[0];
+    const maxRain = Math.max(
+      0,
+      ...(d.hourly || []).map((h) => Number(h.chanceofrain ?? 0)).filter((n) => Number.isFinite(n))
+    );
+    return {
+      date: d.date || '',
+      condition: midHour?.weatherDesc?.[0]?.value || condition,
+      minC: Number(d.mintempC ?? tempC),
+      maxC: Number(d.maxtempC ?? tempC),
+      rainProbPct: Number.isFinite(maxRain) ? maxRain : 0,
+    };
+  });
+
+  const rainChanceTodayPct = dailyForecast[0]?.rainProbPct;
+  const advisory = computeWeatherAdvisory(tempC, feelsLikeC, windKmh, rainChanceTodayPct);
+
+  return {
+    locationName,
+    country,
+    latitude: Number.isFinite(lat) ? lat : 0,
+    longitude: Number.isFinite(lon) ? lon : 0,
+    timezone: 'local',
+    temperatureC: tempC,
+    feelsLikeC,
+    humidityPct,
+    windKmh,
+    precipitationMm,
+    rainChanceTodayPct,
+    condition,
+    advisory,
+    dailyForecast,
+    providerName: 'wttr.in Live Weather',
+    sourceUrl: `https://wttr.in/${encodeURIComponent(locationName)}`,
+    observationTime: cur.localObsDateTime || cur.observation_time,
+    lastUpdatedIso: new Date().toISOString(),
+  };
+}
+
+export async function fetchLiveWeatherData(prompt: string): Promise<LiveWeatherCard> {
+  const cityQuery = extractCityFromWeatherPrompt(prompt);
+  const cacheKey = `weather:${cityQuery.toLowerCase()}`;
+  const cached = getCachedValue<LiveWeatherCard>(cacheKey);
+  if (cached) return cached;
+
+  let primaryError: string | null = null;
+  try {
+    const card = await fetchOpenMeteoWeather(cityQuery);
+    setCachedValue(cacheKey, card, 5 * 60_000);
+    return card;
+  } catch (err) {
+    primaryError = err instanceof Error ? err.message : String(err);
+    console.warn(`[Madhu Weather] Primary provider Open-Meteo failed for "${cityQuery}": ${primaryError}`);
+  }
+
+  try {
+    const fallbackCard = await fetchWttrWeatherFallback(cityQuery);
+    setCachedValue(cacheKey, fallbackCard, 5 * 60_000);
+    return fallbackCard;
+  } catch (fallbackErr) {
+    const secondaryError = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+    throw new WeatherProviderError(
+      `Live weather providers failed for "${cityQuery}" (Open-Meteo: ${primaryError}; wttr.in: ${secondaryError}).`,
+      { status: 502, provider: 'open-meteo+wttr.in' }
+    );
+  }
 }
