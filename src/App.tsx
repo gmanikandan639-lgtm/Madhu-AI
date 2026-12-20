@@ -21,6 +21,7 @@ import {
   ApiRequestError,
   fetchHealthApi,
   fetchServerUsage,
+  getErrorCategoryLabel,
   sendChatRequest,
   sendChatStreamRequest,
   type ChatApiResponse,
@@ -669,11 +670,14 @@ function MainApp() {
 
         if ((err as Error).name !== 'AbortError') {
           const isApiErr = err instanceof ApiRequestError;
+          const errorCode = isApiErr ? err.errorCode : 'UNKNOWN';
           setChatError({
             message:
               err instanceof Error
                 ? err.message
                 : 'The AI model is temporarily busy. Please try again in a few seconds.',
+            errorCode,
+            errorCategory: getErrorCategoryLabel(errorCode),
             retryable: isApiErr ? err.retryable : true,
             canRetry: isApiErr ? err.retryable : true,
           });

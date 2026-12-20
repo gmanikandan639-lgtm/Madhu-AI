@@ -51,6 +51,10 @@ let cachedSearchAi: GoogleGenAI | null = null;
 let cachedSearchKey: string | undefined;
 let googleSearchGroundingCooldownUntilMs = 0;
 
+export function isGoogleSearchGroundingInCooldown(): boolean {
+  return Date.now() < googleSearchGroundingCooldownUntilMs;
+}
+
 function getSearchAiClient(): GoogleGenAI {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
@@ -505,38 +509,62 @@ ${isGenericCompanyPrompt ? '6. Note gently at the end that the user can share an
       ? configured.fallbackModel
       : configured.fallbackModel || configured.primaryModel;
 
-  const { response, meta } = await generateTextResilient(
-    {
-      contents: synthesisPrompt,
-      config: {
-        systemInstruction:
-          'You are MADHU – Super Intelligent Assistant ("One Assistant. Every Solution."). Synthesize verified live feed data into clear, structured, factual answers without inventing facts.',
-        ...(synthesisPrimary !== 'gemini-3.5-flash-lite'
-          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-          : {}),
-      },
-    },
-    {
-      primaryModel: synthesisPrimary,
-      fallbackModel:
-        synthesisPrimary !== configured.primaryModel ? configured.primaryModel : configured.fallbackModel,
-    }
-  );
-
   const searchQueries = [cleanSearchQuery];
-  return {
-    replyMarkdown:
-      (response.text ?? '').trim() ||
-      'Live web sources were retrieved, though a formatted summary could not be generated.',
-    grounding: {
-      searchEngine: 'live_web_feeds',
-      retrievedAtIso,
-      sources: Array.from(sourceMap.values()).slice(0, 10),
-      searchQueries,
-      searchSuggestions: buildGoogleSuggestionUrls(searchQueries),
-    },
-    modelMeta: meta,
-  };
+  try {
+    const { response, meta } = await generateTextResilient(
+      {
+        contents: synthesisPrompt,
+        config: {
+          systemInstruction:
+            'You are MADHU – Super Intelligent Assistant ("One Assistant. Every Solution."). Synthesize verified live feed data into clear, structured, factual answers without inventing facts.',
+          ...(synthesisPrimary !== 'gemini-3.5-flash-lite'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+        },
+      },
+      {
+        primaryModel: synthesisPrimary,
+        fallbackModel:
+          synthesisPrimary !== configured.primaryModel ? configured.primaryModel : configured.fallbackModel,
+      }
+    );
+
+    return {
+      replyMarkdown:
+        (response.text ?? '').trim() ||
+        'Live web sources were retrieved, though a formatted summary could not be generated.',
+      grounding: {
+        searchEngine: 'live_web_feeds',
+        retrievedAtIso,
+        sources: Array.from(sourceMap.values()).slice(0, 10),
+        searchQueries,
+        searchSuggestions: buildGoogleSuggestionUrls(searchQueries),
+      },
+      modelMeta: meta,
+    };
+  } catch (synthErr) {
+    const classified = classifyGeminiError(synthErr);
+    if (evidenceSections.length > 0 && classified.category !== 'CONFIG_ERROR') {
+      const trimmedEvidence = evidenceSections.join('\n\n').slice(0, 4000);
+      return {
+        replyMarkdown: `### Verified Live Web Results\n\n*AI narrative synthesis is temporarily unavailable (${classified.category}). Showing directly retrieved live feed results captured at ${retrievedAtIso}:*\n\n${trimmedEvidence}`,
+        grounding: {
+          searchEngine: 'live_web_feeds',
+          retrievedAtIso,
+          sources: Array.from(sourceMap.values()).slice(0, 10),
+          searchQueries,
+          searchSuggestions: buildGoogleSuggestionUrls(searchQueries),
+        },
+        modelMeta: {
+          primaryModel: configured.primaryModel,
+          modelUsed: 'live_web_feeds_direct',
+          fallbackUsed: true,
+          attempts: 1,
+        },
+      };
+    }
+    throw synthErr;
+  }
 }
 
 export async function runGoogleSearchGroundedQuery(params: {
@@ -679,14 +707,17 @@ Strict Grounding & Quality Rules:
       if (
         model === primaryModel &&
         fallbackModel &&
-        ((classified.category === 'RATE_LIMIT_429' && /per\s*day|rate limit|limit:\s*0|quota/i.test(rawMsg)) ||
+        (classified.category === 'QUOTA_EXCEEDED' ||
+          (classified.category === 'RATE_LIMIT_429' && /per\s*day|rate limit|limit:\s*0|quota/i.test(rawMsg)) ||
           classified.category === 'TIMEOUT')
       ) {
         markModelCooldown(primaryModel, 5 * 60_000);
       }
 
       const isQuotaExhausted =
-        classified.category === 'RATE_LIMIT_429' || classified.category === 'PERMISSION_ERROR';
+        classified.category === 'QUOTA_EXCEEDED' ||
+        classified.category === 'RATE_LIMIT_429' ||
+        classified.category === 'PERMISSION_ERROR';
 
       if (isQuotaExhausted) {
         googleSearchGroundingCooldownUntilMs = Date.now() + 5 * 60_000;

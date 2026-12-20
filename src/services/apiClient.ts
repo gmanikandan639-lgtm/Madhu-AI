@@ -1,4 +1,5 @@
 import type { GeneratedArtifactSpec } from './documentGenerator';
+import { getOptionalFirebaseIdToken } from './firebase';
 
 export interface UsageInfo {
   dailyUsed: number;
@@ -139,11 +140,16 @@ export interface LiveDataBundle {
 export interface HealthResponse {
   ok: boolean;
   service: string;
+  runtime?: 'vercel' | 'node';
   accessMode: 'public';
   geminiConfigured: boolean;
   models?: {
     primaryModel: string;
     fallbackModel: string | null;
+  };
+  modelHealth?: {
+    cooldownModels: string[];
+    groundingInCooldown: boolean;
   };
   concurrency?: {
     active: number;
@@ -154,10 +160,14 @@ export interface HealthResponse {
   liveCapabilities?: {
     googleSearchGrounding: boolean;
     liveWeather: string;
+    liveWebSearch?: string;
     liveCurrency: string;
     liveCricketApiConfigured: boolean;
   };
   firebaseProjectId: string;
+  firebaseAdminConfigured?: boolean;
+  firebaseAdminStatus?: string;
+  tokenVerificationReady?: boolean;
   maxFileSizeMb: number;
 }
 
@@ -219,6 +229,46 @@ export class ApiRequestError extends Error {
     this.retryable = opts.retryable;
     this.errorCode = opts.errorCode || 'REQUEST_FAILED';
     this.retryAfterSec = opts.retryAfterSec;
+  }
+}
+
+export function getErrorCategoryLabel(errorCode?: string): string {
+  switch (errorCode) {
+    case 'QUOTA_EXCEEDED':
+      return 'Quota Exceeded';
+    case 'RATE_LIMIT_429':
+      return 'Rate Limit';
+    case 'PUBLIC_QUOTA_EXCEEDED':
+      return 'Usage Limit';
+    case 'DUPLICATE_REQUEST':
+      return 'Duplicate Request';
+    case 'TIMEOUT':
+      return 'Timeout';
+    case 'UNAVAILABLE_503':
+    case 'INTERNAL_500':
+    case 'CONCURRENCY_BUSY':
+      return 'Service Busy';
+    case 'INCOMPLETE_STREAM':
+    case 'STREAM_ERROR':
+      return 'Stream Interrupted';
+    case 'NETWORK_ERROR':
+    case 'NETWORK':
+      return 'Network Error';
+    case 'CONFIG_ERROR':
+      return 'Configuration Error';
+    case 'PERMISSION_ERROR':
+      return 'Permission Denied';
+    case 'MODEL_NOT_FOUND':
+      return 'Model Unavailable';
+    case 'LIVE_PROVIDER_ERROR':
+      return 'Live Data Error';
+    case 'INVALID_FILE':
+    case 'INVALID_REQUEST':
+    case 'MISSING_INPUT':
+    case 'PROMPT_TOO_LONG':
+      return 'Invalid Request';
+    default:
+      return errorCode && errorCode.startsWith('HTTP_') ? `Request Error (${errorCode.slice(5)})` : 'Service Notice';
   }
 }
 
@@ -369,9 +419,18 @@ export async function sendChatRequest(params: {
     formData.append('files', f);
   }
 
+  const headers: Record<string, string> = {};
+  if (params.isStreamFallback) {
+    headers['x-stream-fallback'] = '1';
+  }
+  const idToken = await getOptionalFirebaseIdToken();
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+
   return safeFetchJson<ChatApiResponse>('/api/chat', {
     method: 'POST',
-    headers: params.isStreamFallback ? { 'x-stream-fallback': '1' } : undefined,
+    headers: Object.keys(headers).length > 0 ? headers : undefined,
     body: formData,
     signal: params.signal,
   });
@@ -398,10 +457,17 @@ export async function sendChatStreamRequest(params: {
     formData.append('files', f);
   }
 
+  const streamHeaders: Record<string, string> = {};
+  const idToken = await getOptionalFirebaseIdToken();
+  if (idToken) {
+    streamHeaders.Authorization = `Bearer ${idToken}`;
+  }
+
   let res: Response;
   try {
     res = await fetch(buildApiUrl('/api/chat/stream'), {
       method: 'POST',
+      headers: Object.keys(streamHeaders).length > 0 ? streamHeaders : undefined,
       body: formData,
       signal: params.signal,
     });

@@ -133,21 +133,24 @@ export async function transcribeAudioWithGemini(params: {
       : 'Automatically detect the spoken language (supports Tamil, English, Hindi, Telugu, Malayalam, and mixed-language speech).';
 
   try {
-    const interaction = await audioAi.interactions.create({
-      model: 'gemini-3.5-transcribe',
-      input: [
-        {
-          type: 'audio',
-          data: base64Audio,
-          mime_type: safeMime,
-        },
-        {
-          type: 'text',
-          text: `Transcribe the spoken audio accurately into clean editable text. ${languageNote} Preserve the natural script or mixed words accurately without adding commentary or timestamps.`,
-        },
-      ],
-      store: false,
-    });
+    const interaction = await audioAi.interactions.create(
+      {
+        model: 'gemini-3.5-transcribe',
+        input: [
+          {
+            type: 'audio',
+            data: base64Audio,
+            mime_type: safeMime,
+          },
+          {
+            type: 'text',
+            text: `Transcribe the spoken audio accurately into clean editable text. ${languageNote} Preserve the natural script or mixed words accurately without adding commentary or timestamps.`,
+          },
+        ],
+        store: false,
+      },
+      { maxRetries: 0, timeout: 14000 }
+    );
 
     const transcript = (interaction.output_text || '').trim();
     const detectedLanguage = /[\u0B80-\u0BFF]/.test(transcript)
@@ -205,31 +208,34 @@ export async function synthesizeSpeechWithGemini(params: {
 
   try {
     const audioAi = getAudioAiClient();
-    const interaction = await audioAi.interactions.create({
-      model: 'gemini-3.8-flash-lite-tts',
-      input: [
-        {
-          type: 'text',
-          text: cleanText,
-          annotations: [
+    const interaction = await audioAi.interactions.create(
+      {
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [
+          {
+            type: 'text',
+            text: cleanText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: 'Warm, articulate, natural assistant voice',
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
             {
-              type: 'speech_metadata',
-              style: 'Warm, articulate, natural assistant voice',
+              language: speechLanguage,
+              voice: selectedVoice,
             },
           ],
         },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [
-          {
-            language: speechLanguage,
-            voice: selectedVoice,
-          },
-        ],
+        store: false,
       },
-      store: false,
-    });
+      { maxRetries: 0, timeout: 14000 }
+    );
 
     const audio = interaction.output_audio;
     if (audio?.data) {

@@ -87,6 +87,8 @@ export interface UiChatMessage {
 
 export interface ChatErrorState {
   message: string;
+  errorCode?: string;
+  errorCategory?: string;
   retryable: boolean;
   canRetry: boolean;
 }
@@ -800,7 +802,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
           {error && (
             <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/70 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
-              <span className="flex-1 min-w-[200px]">{error.message}</span>
+              <span className="flex-1 min-w-[200px]">
+                {error.errorCategory && (
+                  <strong className="font-semibold mr-1.5">{error.errorCategory}:</strong>
+                )}
+                {error.message}
+              </span>
               <div className="flex items-center gap-2 shrink-0">
                 {error.canRetry && (
                   <button
@@ -1391,7 +1398,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
           {error && (
             <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/70 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
-              <span className="flex-1 min-w-[200px]">{error.message}</span>
+              <span className="flex-1 min-w-[200px]">
+                {error.errorCategory && (
+                  <strong className="font-semibold mr-1.5">{error.errorCategory}:</strong>
+                )}
+                {error.message}
+              </span>
               <div className="flex items-center gap-2 shrink-0">
                 {error.canRetry && (
                   <button

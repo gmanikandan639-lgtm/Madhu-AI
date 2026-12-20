@@ -20,11 +20,13 @@ import {
   generateMadhuResponse,
   generateMadhuResponseStream,
   getConfiguredGeminiModels,
+  getModelHealthSummary,
   translateTextWithMadhu,
   type ChatTurn,
 } from './gemini.ts';
 import { fetchLiveCricketData, isCricketApiConfigured } from './services/cricketService.ts';
 import { fetchLiveWeatherData } from './services/weatherService.ts';
+import { isGoogleSearchGroundingInCooldown } from './services/webSearchService.ts';
 import {
   loadVoicePreferencesFromServer,
   saveVoicePreferencesToServer,
@@ -67,8 +69,9 @@ function logDiagnosticEvent(fields: {
   httpStatus: number;
   geminiErrorCode: string | null;
   outcome: string;
+  authenticated?: boolean;
 }): void {
-  // Structured non-sensitive diagnostic log (never logs API keys, tokens, or prompts)
+  // Structured non-sensitive diagnostic log (never logs API keys, tokens, emails, or prompts)
   console.info('[Madhu Diagnostic]', JSON.stringify(fields));
 }
 
@@ -115,6 +118,16 @@ function formatGeminiErrorMessage(err: unknown): {
       error: 'AI service is temporarily unavailable due to a server configuration issue.',
       retryable: false,
       errorCode: 'CONFIG_ERROR',
+    };
+  }
+
+  if (classified.category === 'QUOTA_EXCEEDED') {
+    return {
+      status: 429,
+      message: 'AI API quota exhausted',
+      error: classified.cleanMessage,
+      retryable: false,
+      errorCode: 'QUOTA_EXCEEDED',
     };
   }
 
@@ -260,18 +273,25 @@ export function createApiApp(): express.Express {
   app.get('/api/health', (_req, res) => {
     const firebaseInfo = getFirebaseProjectInfo();
     const models = getConfiguredGeminiModels();
+    const modelHealth = getModelHealthSummary();
+    const groundingInCooldown = isGoogleSearchGroundingInCooldown();
     res.json({
       success: true,
       message: 'Service healthy',
       data: {
         ok: true,
         service: 'madhu-assistant',
+        runtime: process.env.VERCEL ? 'vercel' : 'node',
         accessMode: 'public',
         geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
         models,
+        modelHealth: {
+          cooldownModels: modelHealth.cooldownModels,
+          groundingInCooldown,
+        },
         concurrency: getConcurrencyStats(),
         liveCapabilities: {
-          googleSearchGrounding: Boolean(process.env.GEMINI_API_KEY),
+          googleSearchGrounding: Boolean(process.env.GEMINI_API_KEY) && !groundingInCooldown,
           liveWeather: 'open-meteo+wttr.in',
           liveWebSearch: 'google_search+live_web_feeds',
           liveCurrency: 'exchange-rate-api+frankfurter',
@@ -279,6 +299,8 @@ export function createApiApp(): express.Express {
         },
         firebaseProjectId: firebaseInfo.projectId,
         firebaseAdminConfigured: firebaseInfo.adminSdkConfigured,
+        firebaseAdminStatus: firebaseInfo.adminInitStatus,
+        tokenVerificationReady: firebaseInfo.tokenVerificationReady,
         maxFileSizeMb: 10,
       },
     });
@@ -357,6 +379,10 @@ export function createApiApp(): express.Express {
       const startTimeIso = new Date(startedAt).toISOString();
       const isStreamFallback = req.headers['x-stream-fallback'] === '1';
       let executedModel = 'auto';
+      const optionalUser = req.headers.authorization
+        ? await verifyBearerUser(req.headers.authorization).catch(() => null)
+        : null;
+      const authenticated = Boolean(optionalUser);
 
       try {
         const body = (req.body || {}) as Record<string, unknown>;
@@ -525,6 +551,7 @@ export function createApiApp(): express.Express {
           httpStatus: 200,
           geminiErrorCode: null,
           outcome: isStreamFallback ? 'completed_via_fallback' : 'completed',
+          authenticated,
         });
 
         res.json({
@@ -571,6 +598,7 @@ export function createApiApp(): express.Express {
           httpStatus: formatted.status,
           geminiErrorCode: formatted.errorCode,
           outcome: 'failed',
+          authenticated,
         });
         sendFormattedError(res, formatted);
       }
@@ -592,6 +620,10 @@ export function createApiApp(): express.Express {
       const preferredLanguage = typeof body.preferredLanguage === 'string' ? body.preferredLanguage : 'Auto';
       const actionType =
         body.actionType === 'continue' || body.actionType === 'regenerate' ? body.actionType : 'normal';
+      const optionalUser = req.headers.authorization
+        ? await verifyBearerUser(req.headers.authorization).catch(() => null)
+        : null;
+      const authenticated = Boolean(optionalUser);
 
       if (!prompt && (!req.files || (req.files as Express.Multer.File[]).length === 0)) {
         logDiagnosticEvent({
@@ -792,6 +824,7 @@ export function createApiApp(): express.Express {
                 httpStatus: 200,
                 geminiErrorCode: null,
                 outcome: 'stream_completed',
+                authenticated,
               });
             }
           }
@@ -834,6 +867,7 @@ export function createApiApp(): express.Express {
           httpStatus: formatted.status,
           geminiErrorCode: formatted.errorCode,
           outcome: 'stream_failed',
+          authenticated,
         });
         writeEvent('error', {
           requestId,

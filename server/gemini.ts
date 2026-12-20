@@ -86,6 +86,7 @@ function getAiClient(): GoogleGenAI {
 
 export type GeminiErrorCategory =
   | 'RATE_LIMIT_429'
+  | 'QUOTA_EXCEEDED'
   | 'UNAVAILABLE_503'
   | 'INTERNAL_500'
   | 'TIMEOUT'
@@ -320,7 +321,12 @@ export function classifyGeminiError(err: unknown): {
     code?: string;
     message?: string;
   };
-  const rawMessage = err instanceof Error ? err.message : String(err);
+  const rawMessage =
+    err instanceof Error
+      ? err.message
+      : typeof errObj.message === 'string' && errObj.message.trim()
+        ? errObj.message
+        : String(err);
   let cleanMessage = rawMessage;
 
   if (rawMessage.trim().startsWith('{')) {
@@ -389,8 +395,20 @@ export function classifyGeminiError(err: unknown): {
     };
   }
 
-  // Retryable errors — 429, 503, 500, 504/timeout, network
-  if (upper.includes('RESOURCE_EXHAUSTED') || numericStatus === 429 || rawMessage.includes('429')) {
+  // Distinguish billing/daily quota exhaustion from transient burst rate limits
+  if (upper.includes('RESOURCE_EXHAUSTED') || numericStatus === 429 || /\b429\b/.test(rawMessage)) {
+    const isQuotaExhausted =
+      /per\s*day|limit:\s*0|plan and billing|billing|exceeded your current quota|free_tier/i.test(rawMessage);
+    if (isQuotaExhausted) {
+      return {
+        category: 'QUOTA_EXCEEDED',
+        httpStatus: 429,
+        retryable: false,
+        upstreamStatus: 429,
+        cleanMessage:
+          'The AI API quota has been reached for this model or billing plan. Please try again later or switch to a key with available quota.',
+      };
+    }
     return {
       category: 'RATE_LIMIT_429',
       httpStatus: 429,
@@ -509,6 +527,24 @@ export function isModelInCooldown(model: string): boolean {
   return true;
 }
 
+export function getModelHealthSummary(): {
+  primaryModel: string;
+  fallbackModel: string | null;
+  cooldownModels: string[];
+} {
+  const { primaryModel, fallbackModel } = getConfiguredGeminiModels();
+  const now = Date.now();
+  const cooldownModels: string[] = [];
+  for (const [model, until] of modelCooldownUntilMs.entries()) {
+    if (until > now) {
+      cooldownModels.push(model);
+    } else {
+      modelCooldownUntilMs.delete(model);
+    }
+  }
+  return { primaryModel, fallbackModel, cooldownModels };
+}
+
 export async function generateTextResilient(
   request: Omit<GenerateContentParameters, 'model'>,
   deps?: ResilientExecutorDeps
@@ -585,21 +621,22 @@ export async function generateTextResilient(
         !deps?.generateFn &&
         model === primaryModel &&
         fallbackModel &&
-        ((classified.category === 'RATE_LIMIT_429' &&
-          /per\s*day|rate limit|limit:\s*0|quota/i.test(rawMsg)) ||
+        (classified.category === 'QUOTA_EXCEEDED' ||
+          (classified.category === 'RATE_LIMIT_429' &&
+            /per\s*day|rate limit|limit:\s*0|quota/i.test(rawMsg)) ||
           classified.category === 'TIMEOUT')
       ) {
         markModelCooldown(primaryModel, 5 * 60_000);
       }
 
-      const canFallbackFromNotFound =
-        classified.category === 'MODEL_NOT_FOUND' &&
+      const canFallbackModel =
+        (classified.category === 'MODEL_NOT_FOUND' || classified.category === 'QUOTA_EXCEEDED') &&
         model === primaryModel &&
         Boolean(fallbackModel) &&
         i < attemptPlan.length - 1;
 
       // Do not retry permanent configuration, permission, or invalid request errors
-      if (!classified.retryable && !canFallbackFromNotFound) {
+      if (!classified.retryable && !canFallbackModel) {
         throw new GeminiServiceError(classified.cleanMessage, {
           category: classified.category,
           httpStatus: classified.httpStatus,
@@ -615,8 +652,10 @@ export async function generateTextResilient(
       }
 
       const delayMs =
-        model === primaryModel && fallbackModel && classified.category === 'RATE_LIMIT_429'
-          ? 150
+        model === primaryModel &&
+        fallbackModel &&
+        (classified.category === 'RATE_LIMIT_429' || classified.category === 'QUOTA_EXCEEDED')
+          ? 120
           : computeBackoffWithJitterMs(i);
       console.warn(
         `[Madhu Gemini] Attempt ${i + 1}/${attemptPlan.length} failed on model="${model}" (${classified.category}). Retrying in ${delayMs}ms...`
@@ -976,10 +1015,13 @@ You are presenting verified real-time weather retrieved from ${weatherCard.provi
       const currencyQuery = parseCurrencyQuery(prompt);
       if (currencyQuery) {
         const currencyCard = await fetchLiveCurrencyConversion(currencyQuery);
-        const { response, meta } = await generateTextResilient({
-          contents: [
-            {
-              text: `User Currency Question: ${prompt}
+        const configuredFx = getConfiguredGeminiModels();
+        const fxModel = configuredFx.fallbackModel || configuredFx.primaryModel;
+        const { response, meta } = await generateTextResilient(
+          {
+            contents: [
+              {
+                text: `User Currency Question: ${prompt}
 
 Verified Live Exchange Rate Data (retrieved at ${currencyCard.lastUpdatedIso}):
 ${JSON.stringify(currencyCard, null, 2)}
@@ -988,14 +1030,24 @@ Instructions:
 - Highlight the exact converted result clearly (**${currencyCard.amount} ${currencyCard.fromCurrency} = ${currencyCard.convertedAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currencyCard.toCurrency}**).
 - Show the unit rate (1 ${currencyCard.fromCurrency} = ${currencyCard.rate.toFixed(4)} ${currencyCard.toCurrency}), cross-checked reference rate if present, and a clean breakdown table (e.g. 1, 10, 100, 1000 units).
 - Note that actual bank/card FX spreads may vary slightly.`,
-            },
-          ],
-          config: {
-            systemInstruction: `${MADHU_CORE_PERSONA}
+              },
+            ],
+            config: {
+              systemInstruction: `${MADHU_CORE_PERSONA}
 Present exact live currency conversion calculations strictly from the verified exchange rate JSON provided.`,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              ...(fxModel !== 'gemini-3.5-flash-lite'
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+            },
           },
-        });
+          {
+            primaryModel: fxModel,
+            fallbackModel:
+              fxModel !== configuredFx.primaryModel
+                ? configuredFx.primaryModel
+                : configuredFx.fallbackModel,
+          }
+        );
         const fxSources = [
           {
             title: currencyCard.providerName,
@@ -1047,10 +1099,13 @@ Present exact live currency conversion calculations strictly from the verified e
     if (classification.taskType === 'live_cricket') {
       const cricketRes = await fetchLiveCricketData({ prompt });
       if (cricketRes.configured && cricketRes.card) {
-        const { response, meta } = await generateTextResilient({
-          contents: [
-            {
-              text: `User Cricket Question: ${prompt}
+        const configuredCr = getConfiguredGeminiModels();
+        const crModel = configuredCr.fallbackModel || configuredCr.primaryModel;
+        const { response, meta } = await generateTextResilient(
+          {
+            contents: [
+              {
+                text: `User Cricket Question: ${prompt}
 
 Verified Live Cricket Data (retrieved at ${cricketRes.card.lastUpdatedIso} from ${cricketRes.card.providerName}):
 ${JSON.stringify(cricketRes.card, null, 2)}
@@ -1058,14 +1113,24 @@ ${JSON.stringify(cricketRes.card, null, 2)}
 Instructions:
 - Answer the user's cricket question directly using ONLY the retrieved match status, innings scores, overs, wickets, run rates, batting/bowling rows, venue, and fixtures above.
 - Never invent scores, partnerships, or players not present in the JSON. If a specific stat (such as last 5 overs or required run rate) isn't supplied in the payload, state that clearly.`,
-            },
-          ],
-          config: {
-            systemInstruction: `${MADHU_CORE_PERSONA}
+              },
+            ],
+            config: {
+              systemInstruction: `${MADHU_CORE_PERSONA}
 You are Madhu Cricket Analyst. Explain live match situations strictly from verified CricAPI statistics.`,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              ...(crModel !== 'gemini-3.5-flash-lite'
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+            },
           },
-        });
+          {
+            primaryModel: crModel,
+            fallbackModel:
+              crModel !== configuredCr.primaryModel
+                ? configuredCr.primaryModel
+                : configuredCr.fallbackModel,
+          }
+        );
         return {
           taskType: 'live_cricket',
           taskLabel: classification.taskLabel,
@@ -1749,8 +1814,9 @@ Respond directly with clean, helpful Markdown right away:
       const rawMsg = err instanceof Error ? err.message : String(err);
       if (
         candidateModel !== configured.fallbackModel &&
-        ((classified.category === 'RATE_LIMIT_429' &&
-          /per\s*day|rate limit|limit:\s*0|quota/i.test(rawMsg)) ||
+        (classified.category === 'QUOTA_EXCEEDED' ||
+          (classified.category === 'RATE_LIMIT_429' &&
+            /per\s*day|rate limit|limit:\s*0|quota/i.test(rawMsg)) ||
           classified.category === 'TIMEOUT')
       ) {
         markModelCooldown(candidateModel, 5 * 60_000);
@@ -1758,7 +1824,9 @@ Respond directly with clean, helpful Markdown right away:
       const canTryNext =
         accumulated.length === 0 &&
         idx < candidates.length - 1 &&
-        (classified.retryable || classified.category === 'MODEL_NOT_FOUND');
+        (classified.retryable ||
+          classified.category === 'MODEL_NOT_FOUND' ||
+          classified.category === 'QUOTA_EXCEEDED');
       if (canTryNext) {
         console.warn(
           `[Madhu Gemini Stream] Switching from "${candidateModel}" (${classified.category}) to fallback "${candidates[idx + 1]}".`
@@ -1820,14 +1888,27 @@ export async function translateTextWithMadhu(params: {
     });
   }
   const tone = params.tone || 'professional';
-  const { response, meta } = await generateTextResilient({
-    contents: `Translate the following text into ${params.targetLanguage} using a ${tone} tone. Preserve all Markdown formatting, code blocks, and meaning accurately.\n\n---\n${params.text}`,
-    config: {
-      systemInstruction:
-        'You are Madhu Translation Engine. Return only the translated content accurately, preserving Markdown structure.',
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+  const configured = getConfiguredGeminiModels();
+  const translatePrimary = configured.fallbackModel || configured.primaryModel;
+  const { response, meta } = await generateTextResilient(
+    {
+      contents: `Translate the following text into ${params.targetLanguage} using a ${tone} tone. Preserve all Markdown formatting, code blocks, and meaning accurately.\n\n---\n${params.text}`,
+      config: {
+        systemInstruction:
+          'You are Madhu Translation Engine. Return only the translated content accurately, preserving Markdown structure.',
+        ...(translatePrimary !== 'gemini-3.5-flash-lite'
+          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+          : {}),
+      },
     },
-  });
+    {
+      primaryModel: translatePrimary,
+      fallbackModel:
+        translatePrimary !== configured.primaryModel
+          ? configured.primaryModel
+          : configured.fallbackModel,
+    }
+  );
   return {
     translated: (response.text ?? '').trim(),
     modelMeta: meta,
