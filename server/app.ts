@@ -274,6 +274,26 @@ export function createApiApp(): express.Express {
     },
   });
 
+  const startupFirebaseInfo = getFirebaseProjectInfo();
+  const startupModels = getConfiguredGeminiModels();
+  const startupGeminiConfigured = Boolean((process.env.GEMINI_API_KEY || '').trim());
+  console.info(
+    '[Madhu Startup]',
+    JSON.stringify({
+      nodeVersion: process.version,
+      runtime: process.env.VERCEL ? 'vercel' : 'node',
+      handlerStatus: 'initialized',
+      firebaseProjectId: startupFirebaseInfo.projectId,
+      firebaseDatabaseId: startupFirebaseInfo.databaseId,
+      firebaseAdminStatus: startupFirebaseInfo.adminInitStatus,
+      firebaseAdminConfigured: startupFirebaseInfo.adminSdkConfigured,
+      geminiConfigured: startupGeminiConfigured,
+      primaryModel: startupModels.primaryModel,
+      fallbackModel: startupModels.fallbackModel,
+      startedAtIso: new Date().toISOString(),
+    })
+  );
+
   app.get(
     '/api/health',
     asyncHandler(async (req, res) => {
@@ -291,6 +311,8 @@ export function createApiApp(): express.Express {
           ok: true,
           service: 'madhu-assistant',
           runtime: process.env.VERCEL ? 'vercel' : 'node',
+          nodeVersion: process.version,
+          handlerStatus: 'ready',
           accessMode: 'public',
           geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
           models,
