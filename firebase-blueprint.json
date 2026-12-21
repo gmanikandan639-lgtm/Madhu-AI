@@ -168,6 +168,55 @@
         "createdAtMs": { "type": "number" }
       },
       "required": ["id", "name", "fileType", "source", "summary", "sizeBytes", "createdAtMs"]
+    },
+    "VisitorUsage": {
+      "title": "VisitorUsage",
+      "description": "Server-managed anonymous visitor quota metadata and temporary block status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "visitorType": { "type": "string", "enum": ["anonymous", "signed_in", "ip_session"] },
+        "blocked": { "type": "boolean" },
+        "blockedUntilMs": { "type": "number" },
+        "blockReason": { "type": "string", "maxLength": 240 },
+        "firstSeenAtMs": { "type": "number" },
+        "lastSeenAtMs": { "type": "number" },
+        "totalLifetimeRequests": { "type": "number" },
+        "totalTokens": { "type": "number" },
+        "ipHashPrefix": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["uid", "visitorType", "blocked", "firstSeenAtMs", "lastSeenAtMs"]
+    },
+    "DailyUsageStats": {
+      "title": "DailyUsageStats",
+      "description": "Server-aggregated daily AI usage counters and token totals.",
+      "type": "object",
+      "properties": {
+        "dayKey": { "type": "string", "maxLength": 20 },
+        "totalRequests": { "type": "number" },
+        "successfulRequests": { "type": "number" },
+        "failedRequests": { "type": "number" },
+        "adminRequests": { "type": "number" },
+        "inputTokens": { "type": "number" },
+        "outputTokens": { "type": "number" },
+        "totalTokens": { "type": "number" }
+      },
+      "required": ["dayKey", "totalRequests", "successfulRequests", "failedRequests"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable administrator action log written strictly by Firebase Admin SDK.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 180 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "action", "actorUid", "actorEmail", "details", "createdAtMs"]
     }
   },
   "firestore": {
@@ -206,6 +255,18 @@
     "/adminWorkspace/documents/items/{documentId}": {
       "schema": { "$ref": "#/entities/AdminWorkspaceDocument" },
       "description": "Admin workspace saved documents managed via Firebase Admin SDK."
+    },
+    "/visitorUsage/{visitorId}": {
+      "schema": { "$ref": "#/entities/VisitorUsage" },
+      "description": "Per-visitor anonymous quota record managed strictly by Firebase Admin SDK."
+    },
+    "/dailyUsageStats/{dayKey}": {
+      "schema": { "$ref": "#/entities/DailyUsageStats" },
+      "description": "Daily usage aggregates written strictly by Firebase Admin SDK."
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable administrator audit logs written strictly by Firebase Admin SDK."
     }
   }
 }

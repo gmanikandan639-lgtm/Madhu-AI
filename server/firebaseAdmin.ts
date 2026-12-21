@@ -441,7 +441,22 @@ export interface VerifiedFirebaseUser {
   isAdmin: boolean;
 }
 
-export async function verifyBearerUser(authHeader?: string): Promise<VerifiedFirebaseUser | null> {
+export interface VerifiedBearerIdentity {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isAnonymous: boolean;
+  isAdmin: boolean;
+  signInProvider: string;
+}
+
+function hasAdminClaim(decoded: Record<string, unknown>): boolean {
+  return decoded.admin === true || decoded.role === 'admin';
+}
+
+export async function verifyBearerIdentity(
+  authHeader?: string
+): Promise<VerifiedBearerIdentity | null> {
   if (!authHeader || typeof authHeader !== 'string') return null;
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   const token = match?.[1]?.trim();
@@ -452,29 +467,49 @@ export async function verifyBearerUser(authHeader?: string): Promise<VerifiedFir
 
   try {
     const decoded = await auth.verifyIdToken(token);
-    if (decoded.firebase?.sign_in_provider === 'anonymous') {
-      return null;
-    }
+    const signInProvider = String(decoded.firebase?.sign_in_provider || 'unknown');
+    const isAnonymous = signInProvider === 'anonymous';
     const email = (decoded.email || '').toLowerCase();
     const emailVerified = Boolean(decoded.email_verified);
-    let isAdmin = emailVerified && email === ADMIN_BOOTSTRAP_EMAIL;
 
-    if (!isAdmin && emailVerified && db) {
-      try {
-        const adminDoc = await db.collection('admins').doc(decoded.uid).get();
-        isAdmin = adminDoc.exists;
-      } catch {
-        // ignore admin collection lookup error if DB IAM not yet granted
+    let isAdmin = false;
+    if (!isAnonymous && emailVerified) {
+      isAdmin =
+        email === ADMIN_BOOTSTRAP_EMAIL ||
+        hasAdminClaim(decoded as unknown as Record<string, unknown>);
+
+      if (!isAdmin && db) {
+        try {
+          const adminDoc = await db.collection('admins').doc(decoded.uid).get();
+          isAdmin = adminDoc.exists;
+        } catch {
+          // ignore admin collection lookup error if DB IAM not yet granted
+        }
       }
     }
 
     return {
       uid: decoded.uid,
-      email: decoded.email || '',
+      email: isAnonymous ? '' : decoded.email || '',
       emailVerified,
+      isAnonymous,
       isAdmin,
+      signInProvider,
     };
   } catch {
     return null;
   }
+}
+
+export async function verifyBearerUser(authHeader?: string): Promise<VerifiedFirebaseUser | null> {
+  const identity = await verifyBearerIdentity(authHeader);
+  if (!identity || identity.isAnonymous) {
+    return null;
+  }
+  return {
+    uid: identity.uid,
+    email: identity.email,
+    emailVerified: identity.emailVerified,
+    isAdmin: identity.isAdmin,
+  };
 }

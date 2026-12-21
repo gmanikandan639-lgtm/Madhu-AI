@@ -24,9 +24,6 @@ import {
 } from '../services/voiceService';
 import {
   FIREBASE_PROJECT_ID,
-  registerWithEmailAccount,
-  signInWithEmailAccount,
-  signInWithGoogleAccount,
   signOutFirebase,
 } from '../services/firebase';
 
@@ -40,6 +37,7 @@ interface SettingsViewProps {
   usage: UsageInfo | null;
   maxFileSizeMb: number;
   onClearLocalData: () => void;
+  onOpenAdminPortal: () => void;
   authUser: {
     uid: string;
     email: string | null;
@@ -59,6 +57,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
   usage,
   maxFileSizeMb,
   onClearLocalData,
+  onOpenAdminPortal,
   authUser,
 }) => {
   const [confirmClear, setConfirmClear] = useState(false);
@@ -68,18 +67,11 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
   const [voiceSaveMsg, setVoiceSaveMsg] = useState<string | null>(null);
   const [savingVoice, setSavingVoice] = useState(false);
 
-  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
-  const [emailInput, setEmailInput] = useState('');
-  const [passwordInput, setPasswordInput] = useState('');
-  const [nameInput, setNameInput] = useState('');
-  const [authLoading, setAuthLoading] = useState(false);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
-
   const [metrics, setMetrics] = useState<PerformanceMetricsSummary | null>(null);
 
   const used = usage?.dailyUsed ?? 0;
-  const limit = usage?.dailyLimit ?? 120;
+  const limit = usage?.dailyLimit ?? 15;
+  const remaining = usage?.remainingDaily ?? Math.max(0, limit - used);
 
   useEffect(() => {
     const refreshVoices = () => setVoices(listBrowserVoices());
@@ -114,65 +106,32 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleGoogleLogin = async () => {
-    setAuthLoading(true);
-    setAuthError(null);
-    setAuthNotice(null);
-    try {
-      await signInWithGoogleAccount();
-      setAuthNotice('Signed in successfully with Google.');
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
-  const handleEmailAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthLoading(true);
-    setAuthError(null);
-    setAuthNotice(null);
-    try {
-      if (authMode === 'signup') {
-        await registerWithEmailAccount(emailInput, passwordInput, nameInput);
-        setAuthNotice('Account created. Check your email inbox for verification to unlock Firestore cloud sync.');
-      } else {
-        await signInWithEmailAccount(emailInput, passwordInput);
-        setAuthNotice('Signed in successfully.');
-      }
-      setPasswordInput('');
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
   return (
     <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
       <div className="max-w-3xl mx-auto space-y-6">
         <div className="border-b border-slate-200 dark:border-slate-800 pb-4">
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
-            Settings, Voice &amp; Account
+            Settings &amp; Voice Preferences
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Configure voice input/output preferences, appearance, response speed metrics, and optional Firebase cloud sync.
+            Configure voice input/output preferences, appearance, language, and daily usage information.
           </p>
         </div>
 
         {/* Public Access Summary */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-2">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <span className="text-sm font-semibold text-slate-900 dark:text-white">
               Open Public Access · Project {FIREBASE_PROJECT_ID}
             </span>
-            <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-              {used} / {limit} requests today
+            <span className="text-xs font-mono text-indigo-600 dark:text-indigo-400 tabular-nums">
+              {usage?.unlimited || authUser?.isAdmin
+                ? 'Unlimited (Admin)'
+                : `Used: ${used} / ${limit} · Remaining: ${remaining}`}
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            All core AI tools are immediately available without login. Optional sign-in below syncs voice settings and suggestion history to Firestore and unlocks administrator review tools. Max upload: {maxFileSizeMb} MB per file.
+            No login or registration is required to use Madhu AI. Each public visitor receives {limit} successful AI requests per day, automatically resetting at midnight {usage?.resetTimezone || 'Asia/Kolkata'}. Failed requests do not consume your quota. Max upload: {maxFileSizeMb} MB per file.
           </p>
         </div>
 
@@ -400,13 +359,13 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Optional Firebase Account & Admin Sign-In */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-4">
-          <div className="flex items-center justify-between">
+        {/* Dedicated Administrator Portal Entry */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-3">
+          <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Shield className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Account &amp; Administrator Sync (Optional)
+                Administrator Access
               </h2>
             </div>
             {authUser?.isAdmin && (
@@ -416,86 +375,30 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
             )}
           </div>
 
-          {authUser ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 p-3.5 border border-slate-200 dark:border-slate-800">
-              <div className="text-xs space-y-0.5">
-                <div className="font-semibold text-slate-900 dark:text-white">
-                  {authUser.displayName || authUser.email}
-                </div>
-                <div className="text-slate-500 dark:text-slate-400">
-                  {authUser.email} · {authUser.emailVerified ? 'Verified' : 'Email Unverified'}
-                </div>
-              </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Login is only required for website administrators. Normal visitors can use Madhu AI immediately without an account.
+          </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenAdminPortal}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              {authUser?.isAdmin ? 'Open Admin Dashboard' : 'Open Admin Login'}
+            </button>
+            {authUser && (
               <button
                 type="button"
                 onClick={() => void signOutFirebase()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                Sign Out
+                Sign Out ({authUser.email})
               </button>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={authLoading}
-                  onClick={() => void handleGoogleLogin()}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  Sign in with Google
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAuthMode((m) => (m === 'signin' ? 'signup' : 'signin'))}
-                  className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline px-2 py-1"
-                >
-                  {authMode === 'signin' ? 'Need an email account? Register' : 'Already registered? Sign in'}
-                </button>
-              </div>
-
-              <form onSubmit={handleEmailAuth} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {authMode === 'signup' && (
-                  <input
-                    type="text"
-                    value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
-                    placeholder="Display name"
-                    className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200"
-                  />
-                )}
-                <input
-                  type="email"
-                  required
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="Email address"
-                  className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Password"
-                  className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200"
-                />
-                <button
-                  type="submit"
-                  disabled={authLoading}
-                  className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200"
-                >
-                  {authMode === 'signin' ? 'Email Sign In' : 'Create Account'}
-                </button>
-              </form>
-            </div>
-          )}
-
-          {authNotice && <p className="text-xs text-emerald-600 dark:text-emerald-400">{authNotice}</p>}
-          {authError && <p className="text-xs text-amber-600 dark:text-amber-400">{authError}</p>}
+            )}
+          </div>
         </div>
 
         {/* Response Speed & Model Telemetry */}

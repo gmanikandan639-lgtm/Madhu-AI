@@ -20,19 +20,17 @@ import {
   Languages,
   X,
   FileText,
-  Sparkles,
   FileEdit,
-  Presentation,
+  Sparkles,
   Table2,
   Code2,
   BookOpen,
   Lightbulb,
   PenLine,
-  Trophy,
   CloudSun,
-  TrendingUp,
-  Globe,
+  Landmark,
   AlertCircle,
+  AlertTriangle,
   Volume2,
   VolumeX,
   Play,
@@ -55,6 +53,7 @@ import {
   type LiveDataBundle,
   type ModelExecutionMeta,
   type ResponseTimingMeta,
+  type UsageInfo,
 } from '../services/apiClient';
 import {
   transcribeAudioBlobOnServer,
@@ -103,6 +102,7 @@ interface ChatWorkspaceProps {
   preferredLanguage: string;
   isSavedChat: boolean;
   clearInputSignal: number;
+  usage: UsageInfo | null;
   voicePrefs: VoicePreferences;
   playbackState: VoicePlaybackState;
   onToggleVoiceMode: () => void;
@@ -154,25 +154,6 @@ const SHORTCUTS: Array<{
     icon: <Table2 className="w-4 h-4 text-indigo-500" />,
   },
   {
-    title: 'Report Generator',
-    subtitle: 'Executive summaries, KPIs & meeting minutes',
-    prompt: 'Prepare a structured monthly operations performance report with an executive summary, KPI comparison table, key achievements, risks, and next-month action plan.',
-    icon: <FileText className="w-4 h-4 text-violet-500" />,
-  },
-  {
-    title: 'Word & PowerPoint',
-    subtitle: 'Generate real downloadable DOCX & PPTX files',
-    prompt: 'Create a downloadable PowerPoint presentation (7 slides) about Adopting Practical AI in Small Businesses with an executive table.',
-    icon: <Presentation className="w-4 h-4 text-indigo-500" />,
-  },
-  {
-    title: 'PDF Tools Studio',
-    subtitle: 'Merge, split, rotate, annotate & summarize PDFs',
-    prompt: '',
-    icon: <FileEdit className="w-4 h-4 text-violet-500" />,
-    actionSection: 'pdf_tools',
-  },
-  {
     title: 'Problem Solver',
     subtitle: 'Root cause analysis & step-by-step solutions',
     prompt: 'I have a problem with my website login failing intermittently after deployment. Analyze possible root causes, diagnostic steps, and prevention risks.',
@@ -185,28 +166,17 @@ const SHORTCUTS: Array<{
     icon: <Code2 className="w-4 h-4 text-violet-500" />,
   },
   {
-    title: 'Live Cricket Scores',
-    subtitle: 'Match scores, run rates, scorecards & fixtures',
-    prompt: "What is India's current ODI score and match status?",
-    icon: <Trophy className="w-4 h-4 text-indigo-500" />,
-  },
-  {
     title: 'Weather & Forecast',
     subtitle: 'Live temperature, rain probability & advisories',
     prompt: 'What is the weather in Chennai now?',
     icon: <CloudSun className="w-4 h-4 text-violet-500" />,
   },
   {
-    title: 'Currency & Gold Rate',
-    subtitle: 'Live FX conversion & today gold/silver rates',
-    prompt: 'Convert 100 USD into INR',
-    icon: <TrendingUp className="w-4 h-4 text-indigo-500" />,
-  },
-  {
-    title: 'Live News & RBI',
-    subtitle: 'Real-time news, circulars & web research',
-    prompt: 'What is the latest RBI announcement and Indian banking update?',
-    icon: <Globe className="w-4 h-4 text-violet-500" />,
+    title: 'RBI Latest News',
+    subtitle: 'Official RBI press releases & notifications',
+    prompt: '',
+    icon: <Landmark className="w-4 h-4 text-indigo-500" />,
+    actionSection: 'rbi_news',
   },
 ];
 
@@ -253,6 +223,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   preferredLanguage,
   isSavedChat,
   clearInputSignal,
+  usage,
   voicePrefs,
   playbackState,
   onToggleVoiceMode,
@@ -269,6 +240,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onNavigateSection,
   onSaveArtifactToFiles,
 }) => {
+  const isUnlimited = Boolean(usage?.unlimited || usage?.isAdmin || usage?.limitEnabled === false);
+  const dailyLimit = usage?.dailyLimit ?? 15;
+  const dailyUsed = usage?.dailyUsed ?? 0;
+  const remainingDaily = usage?.remainingDaily ?? Math.max(0, dailyLimit - dailyUsed);
+  const isVisitorBlocked = Boolean(usage?.blocked && !isUnlimited);
+  const isQuotaExceeded = !isUnlimited && (isVisitorBlocked || remainingDaily <= 0);
+  const isQuotaWarning = !isUnlimited && !isQuotaExceeded && remainingDaily > 0 && remainingDaily <= 3;
+  const LIMIT_REACHED_MESSAGE =
+    dailyLimit === 15
+      ? 'You have reached your daily AI usage limit of 15 requests. Your usage will reset at midnight. Please come back tomorrow.'
+      : `You have reached your daily AI usage limit of ${dailyLimit} requests. Your usage will reset at midnight. Please come back tomorrow.`;
   const [input, setInput] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [listening, setListening] = useState(false);
@@ -476,7 +458,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (loading || submitLockRef.current) return;
+    if (loading || submitLockRef.current || isQuotaExceeded) return;
     if (!input.trim() && files.length === 0) return;
 
     const currentPrompt = input.trim();
@@ -616,6 +598,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         rows={messages.length === 0 ? 3 : 2}
         value={input}
         readOnly={loading}
+        disabled={isQuotaExceeded}
         onChange={(e) => {
           setInput(e.target.value);
           e.target.style.height = 'auto';
@@ -627,8 +610,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             void handleSubmit();
           }
         }}
-        placeholder="Ask Madhu anything — live cricket, weather, currency, RBI/banking news, Excel, translation, DOCX/PPTX, or code..."
-        className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none disabled:opacity-60"
+        placeholder={
+          isQuotaExceeded
+            ? LIMIT_REACHED_MESSAGE
+            : 'Ask Madhu anything — writing, Tamil translation, Excel, coding, weather, or RBI Latest News...'
+        }
+        className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-3 pt-1">
@@ -749,7 +736,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           ) : (
             <button
               type="submit"
-              disabled={!input.trim() && files.length === 0}
+              disabled={isQuotaExceeded || (!input.trim() && files.length === 0)}
               className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors whitespace-nowrap"
             >
               <Send className="w-3.5 h-3.5" />
@@ -758,6 +745,44 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           )}
         </div>
       </div>
+
+      {/* Daily AI Usage Indicator */}
+      {usage && (
+        <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+          {isUnlimited ? (
+            <span className="font-medium text-emerald-600 dark:text-emerald-400">
+              {usage.isAdmin ? 'Administrator Access · Unlimited AI Requests' : 'Daily AI Limit Disabled'}
+            </span>
+          ) : (
+            <>
+              <span className="font-medium text-slate-700 dark:text-slate-300 tabular-nums">
+                Daily AI Usage · Used: {dailyUsed} / {dailyLimit} · Remaining: {remainingDaily} requests
+              </span>
+              <span>Resets midnight {usage.resetTimezone || 'Asia/Kolkata'}</span>
+            </>
+          )}
+        </div>
+      )}
+
+      {isQuotaWarning && (
+        <div className="mx-3 mb-2.5 flex items-start gap-2 rounded-lg border border-amber-300/70 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+          <span>
+            Only {remainingDaily} AI {remainingDaily === 1 ? 'request' : 'requests'} remaining today. Your usage resets at midnight ({usage?.resetTimezone || 'Asia/Kolkata'}).
+          </span>
+        </div>
+      )}
+
+      {isQuotaExceeded && (
+        <div className="mx-3 mb-2.5 flex items-start gap-2 rounded-lg border border-red-300/70 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2.5 text-xs font-medium text-red-800 dark:text-red-200">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+          <span>
+            {isVisitorBlocked
+              ? 'Your access has been temporarily suspended by an administrator. Please try again later.'
+              : LIMIT_REACHED_MESSAGE}
+          </span>
+        </div>
+      )}
 
       {voiceError && (
         <div className="px-4 pb-2.5 text-xs text-amber-600 dark:text-amber-400">{voiceError}</div>

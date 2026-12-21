@@ -5,8 +5,17 @@ export interface UsageInfo {
   dailyUsed: number;
   dailyLimit: number;
   remainingDaily: number;
+  limitEnabled?: boolean;
+  resetTimezone?: string;
+  nextResetIso?: string;
+  dayKey?: string;
+  isAnonymous?: boolean;
+  isAdmin?: boolean;
   isGuest?: boolean;
   unlimited?: boolean;
+  blocked?: boolean;
+  blockedUntilMs?: number | null;
+  visitorIdPreview?: string | null;
 }
 
 export interface ModelExecutionMeta {
@@ -395,7 +404,10 @@ export async function fetchHealthApi(): Promise<HealthResponse> {
 }
 
 export async function fetchServerUsage(): Promise<UsageInfo> {
-  return safeFetchJson<UsageInfo>('/api/usage');
+  const idToken = await getOptionalFirebaseIdToken();
+  return safeFetchJson<UsageInfo>('/api/usage', {
+    headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+  });
 }
 
 export async function sendChatRequest(params: {
@@ -406,6 +418,7 @@ export async function sendChatRequest(params: {
   preferredLanguage?: string;
   actionType?: 'normal' | 'continue' | 'regenerate';
   isStreamFallback?: boolean;
+  idempotencyKey?: string;
   signal?: AbortSignal;
 }): Promise<ChatApiResponse> {
   const formData = new FormData();
@@ -422,6 +435,9 @@ export async function sendChatRequest(params: {
   const headers: Record<string, string> = {};
   if (params.isStreamFallback) {
     headers['x-stream-fallback'] = '1';
+  }
+  if (params.idempotencyKey) {
+    headers['x-idempotency-key'] = params.idempotencyKey;
   }
   const idToken = await getOptionalFirebaseIdToken();
   if (idToken) {
@@ -443,6 +459,7 @@ export async function sendChatStreamRequest(params: {
   mode?: string;
   preferredLanguage?: string;
   actionType?: 'normal' | 'continue' | 'regenerate';
+  idempotencyKey?: string;
   signal?: AbortSignal;
   onStatus?: (stage: string) => void;
   onChunk?: (delta: string) => void;
@@ -458,6 +475,9 @@ export async function sendChatStreamRequest(params: {
   }
 
   const streamHeaders: Record<string, string> = {};
+  if (params.idempotencyKey) {
+    streamHeaders['x-idempotency-key'] = params.idempotencyKey;
+  }
   const idToken = await getOptionalFirebaseIdToken();
   if (idToken) {
     streamHeaders.Authorization = `Bearer ${idToken}`;
@@ -613,11 +633,15 @@ export async function translateResponseApi(params: {
   targetLanguage: string;
   tone?: 'formal' | 'conversational' | 'professional';
 }): Promise<{ translated: string; modelMeta?: ModelExecutionMeta; usage: UsageInfo }> {
+  const idToken = await getOptionalFirebaseIdToken();
   return safeFetchJson<{ translated: string; modelMeta?: ModelExecutionMeta; usage: UsageInfo }>(
     '/api/translate',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
       body: JSON.stringify(params),
     }
   );
@@ -627,6 +651,7 @@ export async function analyzeFileApi(file: File, prompt?: string) {
   const fd = new FormData();
   fd.append('file', file);
   if (prompt) fd.append('prompt', prompt);
+  const idToken = await getOptionalFirebaseIdToken();
   return safeFetchJson<{
     file: {
       filename: string;
@@ -640,11 +665,13 @@ export async function analyzeFileApi(file: File, prompt?: string) {
     usage: UsageInfo;
   }>('/api/analyze-file', {
     method: 'POST',
+    headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
     body: fd,
   });
 }
 
 export async function generateImageApi(prompt: string, aspectRatio: string) {
+  const idToken = await getOptionalFirebaseIdToken();
   return safeFetchJson<{
     available: boolean;
     imageDataUrl?: string;
@@ -654,7 +681,10 @@ export async function generateImageApi(prompt: string, aspectRatio: string) {
     usage?: UsageInfo;
   }>('/api/image', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+    },
     body: JSON.stringify({ prompt, aspectRatio }),
   });
 }
@@ -812,4 +842,210 @@ export interface PerformanceMetricsSummary {
 
 export async function fetchPerformanceMetricsApi(): Promise<PerformanceMetricsSummary> {
   return safeFetchJson<PerformanceMetricsSummary>('/api/metrics');
+}
+
+export interface RbiNewsItem {
+  title: string;
+  url: string;
+  publishedAt: string;
+  summary: string;
+  category: 'Press Release' | 'Notification';
+  sourceName: string;
+}
+
+export interface RbiNewsBundle {
+  available: boolean;
+  sourceUrl: string;
+  sourceName: string;
+  retrievedAtIso: string;
+  items: RbiNewsItem[];
+  message?: string;
+}
+
+export async function fetchRbiLatestNewsApi(refresh = false): Promise<RbiNewsBundle> {
+  const qs = refresh ? '?refresh=1' : '';
+  return safeFetchJson<RbiNewsBundle>(`/api/rbi-news${qs}`);
+}
+
+export interface QuotaSettings {
+  limitEnabled: boolean;
+  defaultDailyLimit: number;
+  resetTimezone: string;
+  updatedBy: string;
+  updatedAtIso: string;
+}
+
+export interface DailyStatsSummary {
+  dayKey: string;
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  adminRequests: number;
+  activeVisitors: number;
+  visitorsAtLimit: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface AdminDashboardMetrics {
+  dayKey: string;
+  resetTimezone: string;
+  nextResetIso: string;
+  settings: QuotaSettings;
+  persistedIn: 'firestore' | 'memory';
+  totalPublicVisitors: number;
+  totalRequestsToday: number;
+  successfulRequestsToday: number;
+  failedRequestsToday: number;
+  adminRequestsToday: number;
+  activeVisitorsToday: number;
+  visitorsAtLimitToday: number;
+  averageRequestsPerVisitor: number;
+  geminiTokensToday: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    billingEstimateNote: string;
+  };
+  dailyTrend: DailyStatsSummary[];
+  monthlySummary: Array<{
+    monthKey: string;
+    totalRequests: number;
+    successfulRequests: number;
+    failedRequests: number;
+    adminRequests: number;
+    totalTokens: number;
+  }>;
+}
+
+export interface VisitorUsageSummaryItem {
+  uid: string;
+  visitorType: 'anonymous' | 'signed_in' | 'ip_session';
+  dayKey: string;
+  dailyUsed: number;
+  dailyLimit: number;
+  remainingDaily: number;
+  failedToday: number;
+  totalLifetimeRequests: number;
+  totalTokens: number;
+  blocked: boolean;
+  blockedUntilMs: number | null;
+  blockReason: string | null;
+  firstSeenAtMs: number;
+  lastSeenAtMs: number;
+  ipHashPrefix: string;
+}
+
+export interface VisitorDailyHistoryRow {
+  dayKey: string;
+  successfulCount: number;
+  failedCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface AdminAuditLogEntry {
+  id: string;
+  action: string;
+  actorUid: string;
+  actorEmail: string;
+  targetUid?: string;
+  details: string;
+  createdAtMs: number;
+  createdAtIso: string;
+}
+
+export async function verifyAdminMeApi(bearerToken: string): Promise<{
+  uid: string;
+  email: string;
+  isAdmin: boolean;
+}> {
+  return safeFetchJson<{ uid: string; email: string; isAdmin: boolean }>('/api/admin/me', {
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+}
+
+export async function fetchAdminDashboardApi(bearerToken: string): Promise<AdminDashboardMetrics> {
+  return safeFetchJson<AdminDashboardMetrics>('/api/admin/dashboard', {
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+}
+
+export async function fetchAdminVisitorsApi(
+  bearerToken: string,
+  q?: string
+): Promise<{ items: VisitorUsageSummaryItem[] }> {
+  const qs = q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+  return safeFetchJson<{ items: VisitorUsageSummaryItem[] }>(`/api/admin/visitors${qs}`, {
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+}
+
+export async function fetchAdminVisitorDetailApi(
+  bearerToken: string,
+  uid: string
+): Promise<{ visitor: VisitorUsageSummaryItem; history: VisitorDailyHistoryRow[] }> {
+  return safeFetchJson<{ visitor: VisitorUsageSummaryItem; history: VisitorDailyHistoryRow[] }>(
+    `/api/admin/visitors/${encodeURIComponent(uid)}`,
+    { headers: { Authorization: `Bearer ${bearerToken}` } }
+  );
+}
+
+export async function resetAdminVisitorQuotaApi(
+  bearerToken: string,
+  uid: string
+): Promise<{ resetDayKey: string }> {
+  return safeFetchJson<{ resetDayKey: string }>(
+    `/api/admin/visitors/${encodeURIComponent(uid)}/reset`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bearerToken}` },
+    }
+  );
+}
+
+export async function blockAdminVisitorApi(
+  bearerToken: string,
+  uid: string,
+  payload: { blocked: boolean; durationHours?: number; reason?: string }
+): Promise<{ blocked: boolean; blockedUntilMs: number | null }> {
+  return safeFetchJson<{ blocked: boolean; blockedUntilMs: number | null }>(
+    `/api/admin/visitors/${encodeURIComponent(uid)}/block`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bearerToken}`,
+      },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function fetchAdminSettingsApi(bearerToken: string): Promise<{ settings: QuotaSettings }> {
+  return safeFetchJson<{ settings: QuotaSettings }>('/api/admin/settings', {
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+}
+
+export async function updateAdminSettingsApi(
+  bearerToken: string,
+  payload: { limitEnabled?: boolean; defaultDailyLimit?: number; resetTimezone?: string }
+): Promise<{ settings: QuotaSettings }> {
+  return safeFetchJson<{ settings: QuotaSettings }>('/api/admin/settings', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${bearerToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAdminAuditLogsApi(bearerToken: string): Promise<{ items: AdminAuditLogEntry[] }> {
+  return safeFetchJson<{ items: AdminAuditLogEntry[] }>('/api/admin/audit-logs', {
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
 }

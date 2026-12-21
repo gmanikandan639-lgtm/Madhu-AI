@@ -236,5 +236,29 @@ service cloud.firestore {
     match /adminWorkspace/{document=**} {
       allow read, write: if false;
     }
+
+    match /visitorUsage/{visitorId} {
+      allow get: if isValidId(visitorId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+
+      match /daily/{dayKey} {
+        allow get: if isValidId(visitorId) && isValidId(dayKey) && isAdmin();
+        allow list: if isValidId(visitorId) && isAdmin();
+        allow write: if false;
+      }
+    }
+
+    match /dailyUsageStats/{dayKey} {
+      allow get: if isValidId(dayKey) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
   }
 }

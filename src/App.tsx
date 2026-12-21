@@ -29,7 +29,12 @@ import {
   type LiveDataBundle,
   type UsageInfo,
 } from './services/apiClient';
-import { isVerifiedAdminUser, subscribeToAuth } from './services/firebase';
+import {
+  ensureAnonymousVisitorSession,
+  isAnonymousUser,
+  isVerifiedAdminUser,
+  subscribeToAuth,
+} from './services/firebase';
 import {
   loadLocalVoicePreferences,
   loadVoicePreferencesFromCloud,
@@ -51,6 +56,8 @@ import { PdfToolsView } from './components/PdfToolsView';
 import { ImageCreatorView } from './components/ImageCreatorView';
 import { SavedFilesView } from './components/SavedFilesView';
 import { DailyDiscoveriesView } from './components/DailyDiscoveriesView';
+import { RbiLatestNewsView } from './components/RbiLatestNewsView';
+import { AdminPortalView } from './components/AdminPortalView';
 import { SuggestionsFeedbackView } from './components/SuggestionsFeedbackView';
 import { SettingsAndAdminView } from './components/SettingsAndAdminView';
 
@@ -79,6 +86,10 @@ function MainApp() {
     return localStorage.getItem('madhu_lang') || 'Auto';
   });
   const [activeSection, setActiveSection] = useState<WorkspaceSection>('chat');
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/');
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [chats, setChats] = useState<ChatSessionRecord[]>([]);
@@ -157,9 +168,43 @@ function MainApp() {
     };
   }, []);
 
+  const refreshUsage = useCallback(async () => {
+    try {
+      const u = await fetchServerUsage();
+      setUsage(u);
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setIsAdminRoute(
+        window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/')
+      );
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const openAdminPortal = useCallback(() => {
+    if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/admin')) {
+      window.history.pushState({}, '', '/admin');
+    }
+    setIsAdminRoute(true);
+  }, []);
+
+  const closeAdminPortal = useCallback(() => {
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')) {
+      window.history.pushState({}, '', '/');
+    }
+    setIsAdminRoute(false);
+    void refreshUsage();
+  }, [refreshUsage]);
+
   useEffect(() => {
     const unsubscribe = subscribeToAuth((user) => {
-      if (user) {
+      if (user && !isAnonymousUser(user)) {
         setAuthUser({
           uid: user.uid,
           email: user.email,
@@ -173,13 +218,18 @@ function MainApp() {
       } else {
         setAuthUser(null);
       }
+      void refreshUsage();
     });
     return unsubscribe;
-  }, []);
+  }, [refreshUsage]);
 
   useEffect(() => {
     let active = true;
     void (async () => {
+      // Silently establish background anonymous visitor session for public users (no login UI)
+      if (!isAdminRoute) {
+        await ensureAnonymousVisitorSession();
+      }
       const [loadedChats, loadedFiles] = await Promise.all([
         listWorkspaceChats(),
         listSavedFiles(),
@@ -187,6 +237,7 @@ function MainApp() {
       if (!active) return;
       setChats(loadedChats);
       setSavedFiles(loadedFiles);
+      await refreshUsage();
     })();
 
     void fetchHealthApi()
@@ -197,16 +248,10 @@ function MainApp() {
       })
       .catch(() => undefined);
 
-    void fetchServerUsage()
-      .then((u) => {
-        if (active) setUsage(u);
-      })
-      .catch(() => undefined);
-
     return () => {
       active = false;
     };
-  }, []);
+  }, [isAdminRoute, refreshUsage]);
 
   const handleToggleTheme = (next: 'dark' | 'light') => {
     setTheme(next);
@@ -417,6 +462,7 @@ function MainApp() {
           content: m.content,
         }));
 
+        const requestIdempotencyKey = makeSafeId('req');
         let res: ChatApiResponse;
         try {
           res = await sendChatStreamRequest({
@@ -426,6 +472,7 @@ function MainApp() {
             mode: params.mode,
             preferredLanguage,
             actionType: params.actionType,
+            idempotencyKey: requestIdempotencyKey,
             signal: controller.signal,
             onStatus: (stage) => {
               setStreamingStage(stage);
@@ -513,6 +560,7 @@ function MainApp() {
               preferredLanguage,
               actionType: params.actionType,
               isStreamFallback: true,
+              idempotencyKey: requestIdempotencyKey,
               signal: controller.signal,
             });
           } else {
@@ -681,6 +729,9 @@ function MainApp() {
             retryable: isApiErr ? err.retryable : true,
             canRetry: isApiErr ? err.retryable : true,
           });
+          if (isApiErr && (err.errorCode === 'PUBLIC_QUOTA_EXCEEDED' || err.errorCode === 'VISITOR_BLOCKED')) {
+            void refreshUsage();
+          }
         }
         return false;
       } finally {
@@ -763,6 +814,7 @@ function MainApp() {
   const sectionTitleMap: Record<WorkspaceSection, string> = {
     chat: 'Assistant',
     daily_discoveries: 'Daily Discoveries',
+    rbi_news: 'RBI Latest News',
     writing: 'Writing Studio',
     excel: 'Excel Expert',
     reports: 'Reports',
@@ -784,6 +836,17 @@ function MainApp() {
     activeSection === 'excel' ||
     activeSection === 'reports';
 
+  if (isAdminRoute) {
+    return (
+      <AdminPortalView
+        onBackToApp={closeAdminPortal}
+        onAuthChanged={() => {
+          void refreshUsage();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-slate-50 dark:bg-[#070B16] text-slate-900 dark:text-slate-100">
       <Sidebar
@@ -797,6 +860,7 @@ function MainApp() {
             lastFailedParamsRef.current = null;
           }
         }}
+        onOpenAdminPortal={openAdminPortal}
         onNewChat={handleNewChat}
         chats={chats}
         activeChatId={activeChatId}
@@ -836,9 +900,19 @@ function MainApp() {
               <button
                 type="button"
                 onClick={() => setActiveSection('settings')}
-                className="hidden sm:inline-flex items-center text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 tabular-nums whitespace-nowrap"
+                className={`hidden sm:inline-flex items-center text-xs tabular-nums whitespace-nowrap ${
+                  usage.unlimited || usage.isAdmin
+                    ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                    : usage.remainingDaily <= 0
+                      ? 'text-red-600 dark:text-red-400 font-semibold'
+                      : usage.remainingDaily <= 3
+                        ? 'text-amber-600 dark:text-amber-400 font-medium'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
               >
-                {usage.dailyUsed} / {usage.dailyLimit} today
+                {usage.unlimited || usage.isAdmin
+                  ? 'Unlimited (Admin)'
+                  : `Used: ${usage.dailyUsed} / ${usage.dailyLimit} · Remaining: ${usage.remainingDaily}`}
               </button>
             )}
 
@@ -889,6 +963,7 @@ function MainApp() {
             preferredLanguage={preferredLanguage}
             isSavedChat={activeChatSaved}
             clearInputSignal={clearInputSignal}
+            usage={usage}
             voicePrefs={voicePrefs}
             playbackState={playbackState}
             onToggleVoiceMode={handleToggleVoiceMode}
@@ -924,6 +999,20 @@ function MainApp() {
               setChatError(null);
               lastFailedParamsRef.current = null;
               setPendingTopicPrompt(topicPrompt);
+              setActiveSection('chat');
+            }}
+          />
+        )}
+
+        {activeSection === 'rbi_news' && (
+          <RbiLatestNewsView
+            onAskAboutNotice={(noticePrompt) => {
+              voiceSpeakerRef.current?.stop();
+              setActiveChatId(null);
+              setMessages([]);
+              setChatError(null);
+              lastFailedParamsRef.current = null;
+              setPendingTopicPrompt(noticePrompt);
               setActiveSection('chat');
             }}
           />
@@ -971,6 +1060,7 @@ function MainApp() {
             usage={usage}
             maxFileSizeMb={maxFileSizeMb}
             onClearLocalData={handleClearLocalData}
+            onOpenAdminPortal={openAdminPortal}
             authUser={authUser}
           />
         )}

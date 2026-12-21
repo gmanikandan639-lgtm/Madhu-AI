@@ -197,6 +197,11 @@ export interface ModelExecutionMeta {
   modelUsed: string;
   fallbackUsed: boolean;
   attempts: number;
+  tokenUsage?: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+  };
 }
 
 export interface LiveDataBundle {
@@ -604,6 +609,14 @@ export async function generateTextResilient(
           `[Madhu Gemini] Request completed via fallback model="${model}" after ${i + 1} attempt(s) (primary="${primaryModel}").`
         );
       }
+      const um = response.usageMetadata;
+      const tokenUsage = um
+        ? {
+            inputTokens: Number(um.promptTokenCount || 0),
+            outputTokens: Number(um.candidatesTokenCount || 0),
+            totalTokens: Number(um.totalTokenCount || 0),
+          }
+        : undefined;
       return {
         response,
         meta: {
@@ -611,6 +624,7 @@ export async function generateTextResilient(
           modelUsed: model,
           fallbackUsed,
           attempts: i + 1,
+          ...(tokenUsage ? { tokenUsage } : {}),
         },
       };
     } catch (err) {

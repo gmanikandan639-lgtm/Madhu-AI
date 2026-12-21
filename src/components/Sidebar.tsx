@@ -7,6 +7,8 @@ import {
   Table2,
   FileText,
   FileEdit,
+  Landmark,
+  Shield,
   Image as ImageIcon,
   Settings,
   Trash2,
@@ -23,6 +25,7 @@ import type { ChatSessionRecord } from '../services/workspaceStore';
 export type WorkspaceSection =
   | 'chat'
   | 'daily_discoveries'
+  | 'rbi_news'
   | 'writing'
   | 'excel'
   | 'reports'
@@ -35,6 +38,7 @@ export type WorkspaceSection =
 interface SidebarProps {
   activeSection: WorkspaceSection;
   onSelectSection: (section: WorkspaceSection) => void;
+  onOpenAdminPortal: () => void;
   onNewChat: () => void;
   chats: ChatSessionRecord[];
   activeChatId: string | null;
@@ -50,6 +54,7 @@ const EMBLEM_SRC = '/src/assets/images/madhu_assistant_emblem_1797312776288.jpg'
 export const Sidebar: React.FC<SidebarProps> = ({
   activeSection,
   onSelectSection,
+  onOpenAdminPortal,
   onNewChat,
   chats,
   activeChatId,
@@ -70,11 +75,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const navItems: Array<{ id: WorkspaceSection; label: string; icon: React.ReactNode }> = [
     { id: 'daily_discoveries', label: 'Daily Discoveries', icon: <Compass className="w-4 h-4 shrink-0" /> },
+    { id: 'rbi_news', label: 'RBI Latest News', icon: <Landmark className="w-4 h-4 shrink-0" /> },
     { id: 'saved_files', label: 'Saved Documents', icon: <FolderOpen className="w-4 h-4 shrink-0" /> },
     { id: 'writing', label: 'Writing', icon: <PenTool className="w-4 h-4 shrink-0" /> },
     { id: 'excel', label: 'Excel', icon: <Table2 className="w-4 h-4 shrink-0" /> },
-    { id: 'reports', label: 'Reports', icon: <FileText className="w-4 h-4 shrink-0" /> },
-    { id: 'pdf_tools', label: 'PDF Tools', icon: <FileEdit className="w-4 h-4 shrink-0" /> },
     { id: 'image_creator', label: 'Image Creator', icon: <ImageIcon className="w-4 h-4 shrink-0" /> },
     { id: 'suggestions', label: 'Suggestions', icon: <MessageSquarePlus className="w-4 h-4 shrink-0" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4 shrink-0" /> },
@@ -275,6 +279,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             })
           )}
         </div>
+      </div>
+
+      <div className="p-2.5 border-t border-slate-200 dark:border-slate-800/80 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            onOpenAdminPortal();
+            onCloseMobile();
+          }}
+          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 transition-colors"
+        >
+          <Shield className="w-3.5 h-3.5 shrink-0" />
+          <span>Admin Portal</span>
+        </button>
       </div>
     </aside>
   );

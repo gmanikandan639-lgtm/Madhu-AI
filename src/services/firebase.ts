@@ -3,6 +3,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  signInAnonymously,
   signInWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -105,8 +106,12 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function isAnonymousUser(user: User | null): boolean {
+  return Boolean(user && user.isAnonymous);
+}
+
 export function isVerifiedAdminUser(user: User | null): boolean {
-  if (!user || !user.emailVerified) return false;
+  if (!user || user.isAnonymous || !user.emailVerified) return false;
   return (user.email || '').toLowerCase() === ADMIN_EMAIL;
 }
 
@@ -118,8 +123,52 @@ export function subscribeToAuth(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
 }
 
+let pendingAnonymousSession: Promise<User | null> | null = null;
+
+/**
+ * Quietly establishes a Firebase Anonymous Auth session in the background
+ * for public visitors without displaying any login prompt or signup modal.
+ */
+export async function ensureAnonymousVisitorSession(): Promise<User | null> {
+  if (!auth) return null;
+  if (auth.currentUser) return auth.currentUser;
+  if (pendingAnonymousSession) return pendingAnonymousSession;
+
+  pendingAnonymousSession = (async () => {
+    try {
+      // Wait briefly for Firebase to restore any persisted session before signing in anonymously.
+      const existing = await new Promise<User | null>((resolve) => {
+        const timer = setTimeout(() => {
+          unsub();
+          resolve(auth?.currentUser ?? null);
+        }, 1200);
+        const unsub = onAuthStateChanged(auth!, (u) => {
+          clearTimeout(timer);
+          unsub();
+          resolve(u);
+        });
+      });
+      if (existing) return existing;
+      if (auth!.currentUser) return auth!.currentUser;
+      const cred = await signInAnonymously(auth!);
+      return cred.user;
+    } catch (err) {
+      // If Anonymous sign-in is disabled in Firebase Console, fall back cleanly to server-side hashed identity.
+      console.warn(
+        '[Madhu Firebase] Background anonymous visitor session unavailable:',
+        err instanceof Error ? err.message : String(err)
+      );
+      return null;
+    } finally {
+      pendingAnonymousSession = null;
+    }
+  })();
+
+  return pendingAnonymousSession;
+}
+
 async function ensureUserProfileDoc(user: User): Promise<void> {
-  if (!db || !user.emailVerified) return;
+  if (!db || user.isAnonymous || !user.emailVerified) return;
   const profilePath = `users/${user.uid}`;
   try {
     const ref = doc(db, 'users', user.uid);
@@ -186,10 +235,19 @@ export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
 }
 
-export async function getOptionalFirebaseIdToken(): Promise<string | null> {
+export async function getOptionalFirebaseIdToken(forceRefresh = false): Promise<string | null> {
   if (!auth?.currentUser) return null;
   try {
-    return await auth.currentUser.getIdToken();
+    return await auth.currentUser.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
+export async function getNonAnonymousFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  if (!auth?.currentUser || auth.currentUser.isAnonymous) return null;
+  try {
+    return await auth.currentUser.getIdToken(forceRefresh);
   } catch {
     return null;
   }
