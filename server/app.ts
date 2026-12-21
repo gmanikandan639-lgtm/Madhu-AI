@@ -2,7 +2,11 @@ import 'dotenv/config';
 import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
-import { getFirebaseProjectInfo, verifyBearerUser } from './firebaseAdmin.ts';
+import {
+  checkAdminFirestoreConnectivity,
+  getFirebaseProjectInfo,
+  verifyBearerUser,
+} from './firebaseAdmin.ts';
 import { classifyPrompt } from './classifier.ts';
 import {
   ConcurrencyLimitError,
@@ -270,41 +274,49 @@ export function createApiApp(): express.Express {
     },
   });
 
-  app.get('/api/health', (_req, res) => {
-    const firebaseInfo = getFirebaseProjectInfo();
-    const models = getConfiguredGeminiModels();
-    const modelHealth = getModelHealthSummary();
-    const groundingInCooldown = isGoogleSearchGroundingInCooldown();
-    res.json({
-      success: true,
-      message: 'Service healthy',
-      data: {
-        ok: true,
-        service: 'madhu-assistant',
-        runtime: process.env.VERCEL ? 'vercel' : 'node',
-        accessMode: 'public',
-        geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-        models,
-        modelHealth: {
-          cooldownModels: modelHealth.cooldownModels,
-          groundingInCooldown,
+  app.get(
+    '/api/health',
+    asyncHandler(async (req, res) => {
+      const firebaseInfo = getFirebaseProjectInfo();
+      const models = getConfiguredGeminiModels();
+      const modelHealth = getModelHealthSummary();
+      const groundingInCooldown = isGoogleSearchGroundingInCooldown();
+      const runFirestoreCheck = req.query.check === 'firestore';
+      const firestoreProbe = runFirestoreCheck ? await checkAdminFirestoreConnectivity() : undefined;
+
+      res.json({
+        success: true,
+        message: 'Service healthy',
+        data: {
+          ok: true,
+          service: 'madhu-assistant',
+          runtime: process.env.VERCEL ? 'vercel' : 'node',
+          accessMode: 'public',
+          geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+          models,
+          modelHealth: {
+            cooldownModels: modelHealth.cooldownModels,
+            groundingInCooldown,
+          },
+          concurrency: getConcurrencyStats(),
+          liveCapabilities: {
+            googleSearchGrounding: Boolean((process.env.GEMINI_API_KEY || '').trim()) && !groundingInCooldown,
+            liveWeather: 'open-meteo+wttr.in',
+            liveWebSearch: 'google_search+live_web_feeds',
+            liveCurrency: 'exchange-rate-api+frankfurter',
+            liveCricketApiConfigured: isCricketApiConfigured(),
+          },
+          firebaseProjectId: firebaseInfo.projectId,
+          firebaseDatabaseId: firebaseInfo.databaseId,
+          firebaseAdminConfigured: firebaseInfo.adminSdkConfigured,
+          firebaseAdminStatus: firebaseInfo.adminInitStatus,
+          tokenVerificationReady: firebaseInfo.tokenVerificationReady,
+          ...(firestoreProbe ? { firestoreProbe } : {}),
+          maxFileSizeMb: 10,
         },
-        concurrency: getConcurrencyStats(),
-        liveCapabilities: {
-          googleSearchGrounding: Boolean(process.env.GEMINI_API_KEY) && !groundingInCooldown,
-          liveWeather: 'open-meteo+wttr.in',
-          liveWebSearch: 'google_search+live_web_feeds',
-          liveCurrency: 'exchange-rate-api+frankfurter',
-          liveCricketApiConfigured: isCricketApiConfigured(),
-        },
-        firebaseProjectId: firebaseInfo.projectId,
-        firebaseAdminConfigured: firebaseInfo.adminSdkConfigured,
-        firebaseAdminStatus: firebaseInfo.adminInitStatus,
-        tokenVerificationReady: firebaseInfo.tokenVerificationReady,
-        maxFileSizeMb: 10,
-      },
-    });
-  });
+      });
+    })
+  );
 
   app.get('/api/metrics', (_req, res) => {
     res.json({

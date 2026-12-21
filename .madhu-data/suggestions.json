@@ -1,5 +1,15 @@
 [
   {
+    "id": "sug_1797847033690_51ef151d",
+    "uid": "public_f6a39fedb478d59e",
+    "suggestion": "Connectivity verification check: keep responses clear and concise.",
+    "category": "response_style",
+    "summary": "Connectivity verification check: keep responses clear and concise.",
+    "status": "pending",
+    "createdAtMs": 1797847033691,
+    "updatedAtMs": 1797847033691
+  },
+  {
     "id": "sug_1797572395045_7a49ef3f",
     "uid": "public_f6a39fedb478d59e",
     "suggestion": "Please keep Tamil translations natural and polite.",

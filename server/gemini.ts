@@ -35,6 +35,7 @@ export const DEFAULT_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 // Supported text models per @google/genai SDK guidelines
 const SUPPORTED_TEXT_MODELS = new Set([
   'gemini-4-hydrogen',
+  'gemini-helium',
   'gemini-3.5-flash-lite',
   'gemini-4-neon',
   'gemini-4-carbon',
@@ -815,7 +816,7 @@ export async function generateMadhuResponse(params: {
   preferredLanguage?: string;
   actionType?: 'normal' | 'continue' | 'regenerate';
 }): Promise<MadhuChatResult> {
-  if (!process.env.GEMINI_API_KEY) {
+  if (!(process.env.GEMINI_API_KEY || '').trim()) {
     throw new GeminiServiceError('GEMINI_API_KEY is not configured on the server.', {
       category: 'CONFIG_ERROR',
       httpStatus: 500,
@@ -1626,7 +1627,7 @@ export async function* generateMadhuResponseStream(params: {
   preferredLanguage?: string;
   actionType?: 'normal' | 'continue' | 'regenerate';
 }): AsyncGenerator<StreamEvent> {
-  if (!process.env.GEMINI_API_KEY) {
+  if (!(process.env.GEMINI_API_KEY || '').trim()) {
     throw new GeminiServiceError('GEMINI_API_KEY is not configured on the server.', {
       category: 'CONFIG_ERROR',
       httpStatus: 500,
@@ -1880,7 +1881,7 @@ export async function translateTextWithMadhu(params: {
   targetLanguage: string;
   tone?: 'formal' | 'conversational' | 'professional';
 }): Promise<{ translated: string; modelMeta: ModelExecutionMeta }> {
-  if (!process.env.GEMINI_API_KEY) {
+  if (!(process.env.GEMINI_API_KEY || '').trim()) {
     throw new GeminiServiceError('GEMINI_API_KEY is not configured on the server.', {
       category: 'CONFIG_ERROR',
       httpStatus: 500,
@@ -1925,7 +1926,7 @@ export async function generateImageWithMadhu(params: {
   requiresPaidKey?: boolean;
   modelUsed?: string;
 }> {
-  if (!process.env.GEMINI_API_KEY) {
+  if (!(process.env.GEMINI_API_KEY || '').trim()) {
     return {
       available: false,
       message: 'GEMINI_API_KEY is not configured on the server.',
@@ -1988,6 +1989,7 @@ export async function generateImageWithMadhu(params: {
   } catch (err) {
     const classified = classifyGeminiError(err);
     const isTierOrQuota =
+      classified.category === 'QUOTA_EXCEEDED' ||
       classified.category === 'RATE_LIMIT_429' ||
       classified.category === 'PERMISSION_ERROR' ||
       (err instanceof Error &&
