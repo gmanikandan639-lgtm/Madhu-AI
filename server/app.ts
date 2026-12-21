@@ -5,6 +5,10 @@ import multer from 'multer';
 import {
   checkAdminFirestoreConnectivity,
   getFirebaseProjectInfo,
+  listAdminAccounts,
+  provisionAdminAccount,
+  revokeAdminRole,
+  syncAdminClaimsForUid,
   verifyBearerIdentity,
   verifyBearerUser,
   type VerifiedFirebaseUser,
@@ -1363,6 +1367,133 @@ export function createApiApp(): express.Express {
           isAdmin: true,
         },
       });
+    })
+  );
+
+  app.get(
+    '/api/admin/accounts',
+    asyncHandler(async (req, res) => {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const result = await listAdminAccounts();
+      res.json({
+        success: true,
+        message: 'Authorized administrator accounts loaded',
+        data: result,
+      });
+    })
+  );
+
+  app.post(
+    '/api/admin/accounts',
+    asyncHandler(async (req, res) => {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const body = (req.body || {}) as {
+        email?: unknown;
+        displayName?: unknown;
+        password?: unknown;
+      };
+      const email = typeof body.email === 'string' ? body.email : '';
+      const displayName = typeof body.displayName === 'string' ? body.displayName : undefined;
+      const password = typeof body.password === 'string' ? body.password : undefined;
+      try {
+        const result = await provisionAdminAccount({
+          email,
+          displayName,
+          password,
+          actorUid: admin.uid,
+          actorEmail: admin.email,
+        });
+        await recordAdminAuditLog({
+          action: result.createdNewUser ? 'create_admin_account' : 'grant_admin_role',
+          actorUid: admin.uid,
+          actorEmail: admin.email,
+          targetUid: result.uid,
+          details: `${result.createdNewUser ? 'Created' : 'Authorized'} admin account ${result.email}`,
+        });
+        res.status(result.createdNewUser ? 201 : 200).json({
+          success: true,
+          message: result.createdNewUser
+            ? `Administrator account created and authorized for ${result.email}`
+            : `Administrator role assigned to ${result.email}`,
+          data: result,
+        });
+      } catch (err) {
+        res.status(400).json({
+          success: false,
+          message: 'Unable to authorize administrator account',
+          error: err instanceof Error ? err.message : 'Provisioning failed.',
+          errorCode: 'ADMIN_PROVISION_FAILED',
+        });
+      }
+    })
+  );
+
+  app.post(
+    '/api/admin/accounts/sync-claims',
+    asyncHandler(async (req, res) => {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      try {
+        const result = await syncAdminClaimsForUid({
+          uid: admin.uid,
+          email: admin.email,
+        });
+        await recordAdminAuditLog({
+          action: 'sync_admin_claims',
+          actorUid: admin.uid,
+          actorEmail: admin.email,
+          targetUid: admin.uid,
+          details: `Synced admin custom claims (${result.syncedClaims}) and marker doc (${result.syncedDoc})`,
+        });
+        res.json({
+          success: true,
+          message: 'Administrator claims synchronized',
+          data: result,
+        });
+      } catch (err) {
+        res.status(500).json({
+          success: false,
+          message: 'Unable to synchronize claims',
+          error: err instanceof Error ? err.message : 'Sync failed.',
+          errorCode: 'ADMIN_CLAIM_SYNC_FAILED',
+        });
+      }
+    })
+  );
+
+  app.delete(
+    '/api/admin/accounts/:uid',
+    asyncHandler(async (req, res) => {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const targetUid = String(req.params.uid || '').trim();
+      try {
+        const result = await revokeAdminRole({
+          targetUid,
+          actorUid: admin.uid,
+        });
+        await recordAdminAuditLog({
+          action: 'revoke_admin_role',
+          actorUid: admin.uid,
+          actorEmail: admin.email,
+          targetUid: result.revokedUid,
+          details: `Revoked administrator role for ${result.email || result.revokedUid}`,
+        });
+        res.json({
+          success: true,
+          message: 'Administrator access revoked',
+          data: result,
+        });
+      } catch (err) {
+        res.status(400).json({
+          success: false,
+          message: 'Unable to revoke administrator role',
+          error: err instanceof Error ? err.message : 'Revoke failed.',
+          errorCode: 'ADMIN_REVOKE_FAILED',
+        });
+      }
     })
   );
 

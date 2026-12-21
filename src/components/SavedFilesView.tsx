@@ -37,7 +37,7 @@ export const SavedFilesView: React.FC<SavedFilesViewProps> = ({ files, onDeleteF
   return (
     <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
       <div className="max-w-5xl mx-auto space-y-6">
-        <div className="border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="border-b border-slate-200 dark:border-white/10 pb-4">
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
             Saved Documents &amp; File History
           </h1>
@@ -47,7 +47,7 @@ export const SavedFilesView: React.FC<SavedFilesViewProps> = ({ files, onDeleteF
         </div>
 
         {files.length === 0 ? (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 text-center space-y-2">
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-8 text-center space-y-2">
             <FileText className="w-9 h-9 mx-auto text-slate-400" />
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
               No saved documents yet
@@ -57,10 +57,10 @@ export const SavedFilesView: React.FC<SavedFilesViewProps> = ({ files, onDeleteF
             </p>
           </div>
         ) : (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden">
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] overflow-hidden">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                <tr className="border-b border-slate-200 dark:border-white/10 text-xs text-slate-500 dark:text-slate-400">
                   <th className="py-3 px-4 font-semibold">File Name</th>
                   <th className="py-3 px-4 font-semibold">Type</th>
                   <th className="py-3 px-4 font-semibold">Source</th>
@@ -68,9 +68,9 @@ export const SavedFilesView: React.FC<SavedFilesViewProps> = ({ files, onDeleteF
                   <th className="py-3 px-4 font-semibold text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs sm:text-sm">
+              <tbody className="divide-y divide-slate-200 dark:divide-white/10 text-xs sm:text-sm">
                 {files.map((file) => (
-                  <tr key={file.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                  <tr key={file.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.04]">
                     <td className="py-3 px-4 font-medium text-slate-900 dark:text-slate-100">
                       <div>{file.name}</div>
                       {file.summary && (
@@ -93,7 +93,7 @@ export const SavedFilesView: React.FC<SavedFilesViewProps> = ({ files, onDeleteF
                         <button
                           type="button"
                           onClick={() => handleDownload(file)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-medium"
                         >
                           <Download className="w-3.5 h-3.5" />
                           Download
@@ -103,7 +103,7 @@ export const SavedFilesView: React.FC<SavedFilesViewProps> = ({ files, onDeleteF
                         type="button"
                         onClick={() => onDeleteFile(file.id)}
                         aria-label={`Delete ${file.name}`}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-slate-100 dark:hover:bg-white/[0.08]"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>

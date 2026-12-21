@@ -1,12 +1,16 @@
 import { initializeApp, getApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
+  EmailAuthProvider,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  sendPasswordResetEmail,
   signInAnonymously,
   signInWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  updatePassword,
   updateProfile,
   sendEmailVerification,
   signOut,
@@ -252,3 +256,45 @@ export async function getNonAnonymousFirebaseIdToken(forceRefresh = false): Prom
     return null;
   }
 }
+
+export async function sendAdminPasswordReset(email: string): Promise<void> {
+  if (!auth) {
+    throw new Error('Firebase Authentication is not available.');
+  }
+  const cleanEmail = email.trim();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
+}
+
+export async function changeCurrentUserPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  if (!auth?.currentUser || auth.currentUser.isAnonymous) {
+    throw new Error('You must be signed in as a verified administrator to change your password.');
+  }
+  const user = auth.currentUser;
+  if (!user.email) {
+    throw new Error('No email address is attached to this account.');
+  }
+  if (newPassword.length < 8) {
+    throw new Error('New password must be at least 8 characters long.');
+  }
+  const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
+  if (!hasPasswordProvider) {
+    throw new Error(
+      'This account currently signs in via Google only. Use "Forgot Password" on the login screen to set an email password or manage your password in Google.'
+    );
+  }
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+  await updatePassword(user, newPassword);
+}
+
+export function getCurrentUserProviders(): string[] {
+  if (!auth?.currentUser || auth.currentUser.isAnonymous) return [];
+  return auth.currentUser.providerData.map((p) => p.providerId);
+}
+

@@ -308,7 +308,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
   return (
     <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
       <div className="max-w-6xl mx-auto space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-white/10 pb-4">
           <div>
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
               PDF Studio
@@ -328,7 +328,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
             <button
               type="button"
               onClick={() => primaryInputRef.current?.click()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-medium whitespace-nowrap"
             >
               <Upload className="w-4 h-4" />
               Upload PDF
@@ -346,7 +346,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                 <button
                   type="button"
                   onClick={() => mergeInputRef.current?.click()}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] whitespace-nowrap"
                 >
                   <FilePlus2 className="w-4 h-4" />
                   Merge Another PDF
@@ -384,9 +384,9 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
         {sourceBuffers.length === 0 ? (
           <div
             onClick={() => primaryInputRef.current?.click()}
-            className="cursor-pointer rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-12 text-center space-y-3 hover:border-indigo-500 transition-colors"
+            className="cursor-pointer rounded-2xl border-2 border-dashed border-slate-300 dark:border-white/15 bg-white dark:bg-[#0B0D10] p-12 text-center space-y-3 hover:border-red-500 transition-colors"
           >
-            <Upload className="w-10 h-10 mx-auto text-indigo-500" />
+            <Upload className="w-10 h-10 mx-auto text-red-500" />
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Upload a PDF to start editing or analyzing
             </h2>
@@ -399,7 +399,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
             {/* Left Controls & Page List */}
             <div className="lg:col-span-5 space-y-5">
               {/* AI Actions */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-4 space-y-3">
+              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-4 space-y-3">
                 <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                   AI Document Intelligence
                 </h2>
@@ -408,7 +408,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                     type="button"
                     disabled={aiLoading}
                     onClick={() => runAiPdfAction('summarize')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600/10 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200 hover:bg-indigo-600/20 text-xs font-medium whitespace-nowrap disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/10 text-red-700 dark:bg-red-500/20 dark:text-red-200 hover:bg-red-600/20 text-xs font-medium whitespace-nowrap disabled:opacity-50"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     Summarize PDF
@@ -417,7 +417,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                     type="button"
                     disabled={aiLoading}
                     onClick={() => runAiPdfAction('extract')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] whitespace-nowrap disabled:opacity-50"
                   >
                     <FileText className="w-3.5 h-3.5" />
                     Extract Text
@@ -426,19 +426,19 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                     type="button"
                     disabled={aiLoading}
                     onClick={() => runAiPdfAction('to_docx')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] whitespace-nowrap disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5" />
                     Convert to DOCX
                   </button>
                 </div>
                 {aiLoading && (
-                  <p className="text-xs text-indigo-500">Reading and processing PDF with Madhu...</p>
+                  <p className="text-xs text-red-500">Reading and processing PDF with Madhu...</p>
                 )}
               </div>
 
               {/* Annotation Tool */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-4 space-y-3">
+              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-4 space-y-3">
                 <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                   Annotate / Add Comment Stamp
                 </h2>
@@ -446,7 +446,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                   <select
                     value={commentPageIdx}
                     onChange={(e) => setCommentPageIdx(Number(e.target.value))}
-                    className="px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                    className="px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-800 dark:text-slate-200"
                   >
                     {pages.map((p, idx) => (
                       <option key={p.id} value={idx}>
@@ -457,7 +457,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                   <select
                     value={commentPosition}
                     onChange={(e) => setCommentPosition(e.target.value as 'top' | 'bottom')}
-                    className="px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                    className="px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-800 dark:text-slate-200"
                   >
                     <option value="bottom">Bottom Margin</option>
                     <option value="top">Top Margin</option>
@@ -470,13 +470,13 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                     onChange={(e) => setCommentText(e.target.value)}
                     placeholder="Note or review comment..."
                     maxLength={120}
-                    className="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    className="flex-1 px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-900 dark:text-slate-100"
                   />
                   <button
                     type="button"
                     onClick={applyAnnotation}
                     disabled={!commentText.trim()}
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white text-xs font-medium whitespace-nowrap"
                   >
                     <MessageSquarePlus className="w-3.5 h-3.5" />
                     Stamp
@@ -485,7 +485,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
               </div>
 
               {/* Page Organizer */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-4 space-y-3">
+              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                     Pages ({pages.length})
@@ -493,7 +493,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                   <button
                     type="button"
                     onClick={extractSelectedPages}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 dark:bg-white/[0.07] hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap"
                   >
                     <Scissors className="w-3.5 h-3.5" />
                     Split / Extract Selected
@@ -504,7 +504,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                   {pages.map((p, idx) => (
                     <div
                       key={p.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60"
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0D1014]/70"
                     >
                       <label className="flex items-center gap-2 min-w-0 cursor-pointer flex-1">
                         <input
@@ -517,14 +517,14 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                               )
                             )
                           }
-                          className="rounded border-slate-400 text-indigo-600"
+                          className="rounded border-slate-400 text-red-600"
                         />
                         <div className="min-w-0">
                           <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
                             Page {idx + 1} · {p.label}
                           </div>
                           {(p.rotation > 0 || p.annotation) && (
-                            <div className="text-[11px] text-indigo-500 truncate">
+                            <div className="text-[11px] text-red-500 truncate">
                               {p.rotation > 0 ? `Rotated ${p.rotation}°` : ''}
                               {p.rotation > 0 && p.annotation ? ' · ' : ''}
                               {p.annotation ? `Note: "${p.annotation}"` : ''}
@@ -538,7 +538,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                           type="button"
                           onClick={() => rotatePage(idx)}
                           title="Rotate 90°"
-                          className="p-1.5 rounded text-slate-500 hover:text-indigo-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                          className="p-1.5 rounded text-slate-500 hover:text-red-500 hover:bg-slate-200/70 dark:hover:bg-white/[0.08]"
                         >
                           <RotateCw className="w-3.5 h-3.5" />
                         </button>
@@ -547,7 +547,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                           onClick={() => movePage(idx, -1)}
                           disabled={idx === 0}
                           title="Move up"
-                          className="p-1.5 rounded text-slate-500 hover:text-indigo-500 disabled:opacity-30"
+                          className="p-1.5 rounded text-slate-500 hover:text-red-500 disabled:opacity-30"
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
                         </button>
@@ -556,7 +556,7 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
                           onClick={() => movePage(idx, 1)}
                           disabled={idx === pages.length - 1}
                           title="Move down"
-                          className="p-1.5 rounded text-slate-500 hover:text-indigo-500 disabled:opacity-30"
+                          className="p-1.5 rounded text-slate-500 hover:text-red-500 disabled:opacity-30"
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
                         </button>
@@ -578,21 +578,21 @@ export const PdfToolsView: React.FC<{ onFileProcessed?: (name: string, summary: 
             {/* Right Preview & AI Extraction */}
             <div className="lg:col-span-7 space-y-5">
               {previewUrl && (
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden">
-                  <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-slate-200 dark:border-white/10 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                     <span>Live PDF Preview</span>
                     <span>{hasEdits ? 'Modified binary ready' : 'Original file'}</span>
                   </div>
                   <iframe
                     src={previewUrl}
                     title="PDF Preview"
-                    className="w-full h-[520px] bg-slate-100 dark:bg-slate-950"
+                    className="w-full h-[520px] bg-slate-100 dark:bg-[#050607]"
                   />
                 </div>
               )}
 
               {aiOutput && (
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-3">
+                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                       Extracted Analysis & Summary

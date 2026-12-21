@@ -28,18 +28,18 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
       }
 
       return (
-        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#070B16] p-6">
-          <div className="max-w-md w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-6 space-y-4">
-            <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+        <div className="min-h-screen flex items-center justify-center madhu-cyber-canvas p-6">
+          <div className="max-w-md w-full rounded-xl border border-neutral-200 dark:border-white/12 madhu-glass madhu-accent-top p-6 space-y-4 overflow-hidden">
+            <h2 className="text-lg font-semibold text-neutral-900 dark:text-neutral-100 font-display">
               Something interrupted Madhu
             </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words">
+            <p className="text-sm text-neutral-600 dark:text-neutral-300 leading-relaxed break-words">
               {friendly}
             </p>
             <button
               type="button"
               onClick={() => this.setState({ hasError: false, message: '' })}
-              className="px-4 py-2 text-sm font-medium rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
+              className="px-4 py-2 text-sm font-semibold rounded-lg madhu-btn-primary"
             >
               Recover Workspace
             </button>

@@ -1049,3 +1049,75 @@ export async function fetchAdminAuditLogsApi(bearerToken: string): Promise<{ ite
     headers: { Authorization: `Bearer ${bearerToken}` },
   });
 }
+
+export interface AdminAccountRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  disabled: boolean;
+  hasAdminClaim: boolean;
+  hasAdminDoc: boolean;
+  role: string;
+  providers: string[];
+  createdAtIso: string | null;
+  lastSignInIso: string | null;
+  addedByEmail: string | null;
+}
+
+export async function fetchAdminAccountsApi(bearerToken: string): Promise<{
+  items: AdminAccountRecord[];
+  adminSdkReady: boolean;
+  firestoreReady: boolean;
+}> {
+  return safeFetchJson<{
+    items: AdminAccountRecord[];
+    adminSdkReady: boolean;
+    firestoreReady: boolean;
+  }>('/api/admin/accounts', {
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+}
+
+export async function provisionAdminAccountApi(
+  bearerToken: string,
+  payload: { email: string; displayName?: string; password?: string }
+): Promise<{
+  uid: string;
+  email: string;
+  displayName: string;
+  createdNewUser: boolean;
+  hasAdminClaim: boolean;
+  hasAdminDoc: boolean;
+}> {
+  return safeFetchJson('/api/admin/accounts', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${bearerToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function syncCurrentAdminClaimsApi(bearerToken: string): Promise<{
+  syncedClaims: boolean;
+  syncedDoc: boolean;
+  email: string;
+}> {
+  return safeFetchJson('/api/admin/accounts/sync-claims', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+}
+
+export async function revokeAdminAccountApi(
+  bearerToken: string,
+  uid: string
+): Promise<{ revokedUid: string; email: string }> {
+  return safeFetchJson(`/api/admin/accounts/${encodeURIComponent(uid)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+}
+

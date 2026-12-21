@@ -41,7 +41,7 @@ const STATUS_DISPLAY: Record<
   },
   developing_report: {
     label: 'Developing Report',
-    toneClass: 'text-indigo-600 dark:text-indigo-400',
+    toneClass: 'text-red-600 dark:text-red-400',
   },
   expert_opinion: {
     label: 'Expert Opinion',
@@ -105,10 +105,10 @@ export const DailyDiscoveriesView: React.FC<DailyDiscoveriesViewProps> = ({
   return (
     <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
       <div className="max-w-4xl mx-auto space-y-6">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 dark:border-white/10 pb-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Compass className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              <Compass className="w-5 h-5 text-red-600 dark:text-red-400" />
               <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
                 Daily Discoveries
               </h1>
@@ -130,7 +130,7 @@ export const DailyDiscoveriesView: React.FC<DailyDiscoveriesViewProps> = ({
                 type="button"
                 disabled={refreshing}
                 onClick={() => void handleAdminRefresh()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-medium transition-colors"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                 {refreshing ? 'Researching...' : 'Run Daily Job'}
@@ -148,18 +148,18 @@ export const DailyDiscoveriesView: React.FC<DailyDiscoveriesViewProps> = ({
 
         {loading && !bundle ? (
           <div className="space-y-4">
-            <div className="h-32 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] animate-pulse" />
+            <div className="h-32 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] animate-pulse" />
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="h-40 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] animate-pulse" />
-              <div className="h-40 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] animate-pulse" />
+              <div className="h-40 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] animate-pulse" />
+              <div className="h-40 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] animate-pulse" />
             </div>
           </div>
         ) : (
           <>
             {bundle?.digest && (
-              <section className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-white dark:bg-[#0F172A] p-5 space-y-3">
+              <section className="rounded-xl border border-red-200/80 dark:border-red-500/60 bg-white dark:bg-[#0B0D10] p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-red-600 dark:text-red-400">
                     <ShieldCheck className="w-4 h-4" />
                     <span>Daily Knowledge Digest · {bundle.digest.dateKey}</span>
                   </div>
@@ -178,7 +178,7 @@ export const DailyDiscoveriesView: React.FC<DailyDiscoveriesViewProps> = ({
               </section>
             )}
 
-            <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-white/10 pb-3">
               {CATEGORIES.map((cat) => {
                 const active = selectedCategory === cat;
                 return (
@@ -188,8 +188,8 @@ export const DailyDiscoveriesView: React.FC<DailyDiscoveriesViewProps> = ({
                     onClick={() => setSelectedCategory(cat)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                       active
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-indigo-400'
+                        ? 'bg-red-600 text-white'
+                        : 'bg-white dark:bg-[#0B0D10] border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300 hover:border-red-400'
                     }`}
                   >
                     {cat}
@@ -199,7 +199,7 @@ export const DailyDiscoveriesView: React.FC<DailyDiscoveriesViewProps> = ({
             </div>
 
             {filteredItems.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 No discoveries recorded in this category yet.
               </div>
             ) : (
@@ -209,7 +209,7 @@ export const DailyDiscoveriesView: React.FC<DailyDiscoveriesViewProps> = ({
                   return (
                     <article
                       key={item.id}
-                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-4 flex flex-col justify-between gap-3"
+                      className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-4 flex flex-col justify-between gap-3"
                     >
                       <div className="space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -228,13 +228,13 @@ export const DailyDiscoveriesView: React.FC<DailyDiscoveriesViewProps> = ({
                         </p>
                       </div>
 
-                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-2.5">
+                      <div className="pt-2 border-t border-slate-100 dark:border-white/10 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                           <a
                             href={item.sourceUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline truncate max-w-[210px]"
+                            className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 hover:underline truncate max-w-[210px]"
                           >
                             <ExternalLink className="w-3 h-3 shrink-0" />
                             <span className="truncate">{item.sourceName}</span>
@@ -253,7 +253,7 @@ export const DailyDiscoveriesView: React.FC<DailyDiscoveriesViewProps> = ({
                               `Explain this discovery in clear practical detail, highlight verified facts vs uncertainties, and note why it matters: "${item.title}" (Source: ${item.sourceName})`
                             )
                           }
-                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800/80 hover:bg-indigo-600 hover:text-white text-slate-800 dark:text-slate-200 text-xs font-medium transition-colors"
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-100 dark:bg-white/[0.06] hover:bg-red-600 hover:text-white text-slate-800 dark:text-slate-200 text-xs font-medium transition-colors"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
                           Ask Madhu about this topic

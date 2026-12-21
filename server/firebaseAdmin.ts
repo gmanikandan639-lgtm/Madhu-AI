@@ -513,3 +513,301 @@ export async function verifyBearerUser(authHeader?: string): Promise<VerifiedFir
     isAdmin: identity.isAdmin,
   };
 }
+
+export interface AdminAccountRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  disabled: boolean;
+  hasAdminClaim: boolean;
+  hasAdminDoc: boolean;
+  role: string;
+  providers: string[];
+  createdAtIso: string | null;
+  lastSignInIso: string | null;
+  addedByEmail: string | null;
+}
+
+export async function listAdminAccounts(): Promise<{
+  items: AdminAccountRecord[];
+  adminSdkReady: boolean;
+  firestoreReady: boolean;
+}> {
+  const { db, auth } = ensureAdminSdk();
+  const hasServiceAccount = adminInitStatus === 'configured' && Boolean(auth);
+  if (!hasServiceAccount && !db) {
+    return { items: [], adminSdkReady: false, firestoreReady: false };
+  }
+
+  const adminDocs = new Map<string, Record<string, unknown>>();
+  if (db) {
+    try {
+      const snap = await db.collection('admins').get();
+      for (const doc of snap.docs) {
+        adminDocs.set(doc.id, (doc.data() || {}) as Record<string, unknown>);
+      }
+    } catch {
+      // ignore if collection empty or IAM unavailable
+    }
+  }
+
+  const recordsByUid = new Map<string, AdminAccountRecord>();
+
+  for (const [uid, data] of adminDocs.entries()) {
+    recordsByUid.set(uid, {
+      uid,
+      email: String(data.email || ''),
+      displayName: String(data.displayName || ''),
+      emailVerified: Boolean(data.emailVerified),
+      disabled: false,
+      hasAdminClaim: Boolean(data.hasAdminClaim),
+      hasAdminDoc: true,
+      role: String(data.role || 'admin'),
+      providers: Array.isArray(data.providers) ? data.providers.map(String) : [],
+      createdAtIso: typeof data.createdAtIso === 'string' ? data.createdAtIso : null,
+      lastSignInIso: null,
+      addedByEmail: typeof data.addedByEmail === 'string' ? data.addedByEmail : null,
+    });
+  }
+
+  if (hasServiceAccount && auth) {
+    const uidsToInspect = new Set<string>(adminDocs.keys());
+    try {
+      const bootstrapUser = await auth.getUserByEmail(ADMIN_BOOTSTRAP_EMAIL);
+      uidsToInspect.add(bootstrapUser.uid);
+    } catch {
+      // account may not exist yet in Firebase Auth
+    }
+
+    for (const uid of uidsToInspect) {
+      try {
+        const u = await auth.getUser(uid);
+        const claims = (u.customClaims || {}) as Record<string, unknown>;
+        const existingDoc = adminDocs.get(uid);
+        const claimIsAdmin = hasAdminClaim(claims);
+        if (!existingDoc && !claimIsAdmin && (u.email || '').toLowerCase() !== ADMIN_BOOTSTRAP_EMAIL) {
+          continue;
+        }
+        recordsByUid.set(uid, {
+          uid: u.uid,
+          email: u.email || String(existingDoc?.email || ''),
+          displayName: u.displayName || String(existingDoc?.displayName || ''),
+          emailVerified: u.emailVerified,
+          disabled: u.disabled,
+          hasAdminClaim: claimIsAdmin,
+          hasAdminDoc: Boolean(existingDoc),
+          role: String(claims.role || existingDoc?.role || (claimIsAdmin ? 'admin' : 'pending_sync')),
+          providers: u.providerData.map((p) => p.providerId),
+          createdAtIso: u.metadata.creationTime ? new Date(u.metadata.creationTime).toISOString() : null,
+          lastSignInIso: u.metadata.lastSignInTime ? new Date(u.metadata.lastSignInTime).toISOString() : null,
+          addedByEmail: typeof existingDoc?.addedByEmail === 'string' ? existingDoc.addedByEmail : null,
+        });
+      } catch {
+        // leave Firestore record if Auth user lookup failed
+      }
+    }
+  }
+
+  return {
+    items: Array.from(recordsByUid.values()).sort((a, b) => a.email.localeCompare(b.email)),
+    adminSdkReady: hasServiceAccount,
+    firestoreReady: Boolean(db),
+  };
+}
+
+export async function syncAdminClaimsForUid(params: {
+  uid: string;
+  email: string;
+  displayName?: string;
+}): Promise<{ syncedClaims: boolean; syncedDoc: boolean; email: string }> {
+  const { db, auth } = ensureAdminSdk();
+  const hasServiceAccount = adminInitStatus === 'configured' && Boolean(auth);
+  let syncedClaims = false;
+  let syncedDoc = false;
+  let resolvedEmail = params.email;
+  let resolvedName = params.displayName || '';
+  let emailVerified = false;
+  let providers: string[] = [];
+
+  if (hasServiceAccount && auth) {
+    const userRecord = await auth.getUser(params.uid);
+    resolvedEmail = userRecord.email || resolvedEmail;
+    resolvedName = userRecord.displayName || resolvedName;
+    emailVerified = userRecord.emailVerified;
+    providers = userRecord.providerData.map((p) => p.providerId);
+
+    const existingClaims = (userRecord.customClaims || {}) as Record<string, unknown>;
+    await auth.setCustomUserClaims(params.uid, {
+      ...existingClaims,
+      admin: true,
+      role: 'admin',
+    });
+    syncedClaims = true;
+  }
+
+  if (db) {
+    await db
+      .collection('admins')
+      .doc(params.uid)
+      .set(
+        {
+          uid: params.uid,
+          email: resolvedEmail.toLowerCase(),
+          ...(resolvedName ? { displayName: resolvedName.slice(0, 120) } : {}),
+          role: 'admin',
+          hasAdminClaim: syncedClaims,
+          emailVerified,
+          providers,
+          updatedAtIso: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+    syncedDoc = true;
+  }
+
+  return { syncedClaims, syncedDoc, email: resolvedEmail };
+}
+
+export async function provisionAdminAccount(params: {
+  email: string;
+  displayName?: string;
+  password?: string;
+  actorUid: string;
+  actorEmail: string;
+}): Promise<{
+  uid: string;
+  email: string;
+  displayName: string;
+  createdNewUser: boolean;
+  hasAdminClaim: boolean;
+  hasAdminDoc: boolean;
+}> {
+  const { db, auth } = ensureAdminSdk();
+  if (adminInitStatus !== 'configured' || !auth) {
+    throw new Error(
+      'Firebase Admin SDK credentials are not initialized on this server. Configure FIREBASE_SERVICE_ACCOUNT_JSON to manage admin accounts.'
+    );
+  }
+
+  const normalizedEmail = params.email.trim().toLowerCase();
+  if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    throw new Error('Please provide a valid administrator email address.');
+  }
+
+  const cleanDisplayName = (params.displayName || '').trim().slice(0, 120);
+  let createdNewUser = false;
+  let userRecord;
+
+  try {
+    userRecord = await auth.getUserByEmail(normalizedEmail);
+    if (cleanDisplayName && userRecord.displayName !== cleanDisplayName) {
+      userRecord = await auth.updateUser(userRecord.uid, { displayName: cleanDisplayName });
+    }
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    if (code !== 'auth/user-not-found') {
+      throw err;
+    }
+    const suppliedPassword = typeof params.password === 'string' ? params.password : '';
+    if (suppliedPassword.length < 8) {
+      throw new Error(
+        'This email does not have a Firebase Authentication account yet. Supply an initial password (minimum 8 characters) to create it.'
+      );
+    }
+    userRecord = await auth.createUser({
+      email: normalizedEmail,
+      password: suppliedPassword,
+      ...(cleanDisplayName ? { displayName: cleanDisplayName } : {}),
+      emailVerified: false,
+      disabled: false,
+    });
+    createdNewUser = true;
+  }
+
+  const existingClaims = (userRecord.customClaims || {}) as Record<string, unknown>;
+  await auth.setCustomUserClaims(userRecord.uid, {
+    ...existingClaims,
+    admin: true,
+    role: 'admin',
+  });
+
+  let hasAdminDoc = false;
+  if (db) {
+    await db
+      .collection('admins')
+      .doc(userRecord.uid)
+      .set(
+        {
+          uid: userRecord.uid,
+          email: normalizedEmail,
+          displayName: userRecord.displayName || cleanDisplayName || '',
+          role: 'admin',
+          hasAdminClaim: true,
+          emailVerified: userRecord.emailVerified,
+          providers: userRecord.providerData.map((p) => p.providerId),
+          addedByUid: params.actorUid,
+          addedByEmail: params.actorEmail,
+          createdAtIso: new Date().toISOString(),
+          updatedAtIso: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+    hasAdminDoc = true;
+  }
+
+  return {
+    uid: userRecord.uid,
+    email: userRecord.email || normalizedEmail,
+    displayName: userRecord.displayName || cleanDisplayName || '',
+    createdNewUser,
+    hasAdminClaim: true,
+    hasAdminDoc,
+  };
+}
+
+export async function revokeAdminRole(params: {
+  targetUid: string;
+  actorUid: string;
+}): Promise<{ revokedUid: string; email: string }> {
+  const { db, auth } = ensureAdminSdk();
+  const targetUid = params.targetUid.trim();
+  if (!targetUid) {
+    throw new Error('Target administrator UID is required.');
+  }
+  if (targetUid === params.actorUid) {
+    throw new Error('You cannot revoke your own administrator access while signed in.');
+  }
+  if (adminInitStatus !== 'configured' || !auth) {
+    throw new Error('Firebase Admin SDK is not initialized on this server.');
+  }
+
+  let email = '';
+  try {
+    const userRecord = await auth.getUser(targetUid);
+    email = userRecord.email || '';
+    const existingClaims = { ...((userRecord.customClaims || {}) as Record<string, unknown>) };
+    delete existingClaims.admin;
+    if (existingClaims.role === 'admin') {
+      delete existingClaims.role;
+    }
+    await auth.setCustomUserClaims(
+      targetUid,
+      Object.keys(existingClaims).length > 0 ? existingClaims : null
+    );
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    if (code !== 'auth/user-not-found') {
+      throw err;
+    }
+  }
+
+  if (db) {
+    await db.collection('admins').doc(targetUid).delete();
+  }
+
+  return { revokedUid: targetUid, email };
+}
+

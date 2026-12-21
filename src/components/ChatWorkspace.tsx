@@ -139,43 +139,43 @@ const SHORTCUTS: Array<{
     title: 'Writing & Correction',
     subtitle: 'Fix grammar, rewrite emails & WhatsApp replies',
     prompt: 'Correct and polish this into a professional email: "Hi sir i am sending the monthly report today evening please check and tell me if any changes needed."',
-    icon: <PenLine className="w-4 h-4 text-indigo-500" />,
+    icon: <PenLine className="w-4 h-4 text-red-500" />,
   },
   {
     title: 'Language Translation',
     subtitle: 'Tamil, Hindi, Telugu, Malayalam & English',
     prompt: 'Translate the following into natural, polite Tamil and provide both formal and conversational versions: "Please share the updated invoice before 5 PM today."',
-    icon: <Languages className="w-4 h-4 text-violet-500" />,
+    icon: <Languages className="w-4 h-4 text-emerald-500" />,
   },
   {
     title: 'Excel Expert',
     subtitle: 'Formulas, XLOOKUP, TAT & error debugging',
     prompt: 'Give me an Excel formula to calculate Turnaround Time (TAT) in hours between Start DateTime in A2 and End DateTime in B2, excluding weekends, with sample data and expected output.',
-    icon: <Table2 className="w-4 h-4 text-indigo-500" />,
+    icon: <Table2 className="w-4 h-4 text-red-500" />,
   },
   {
     title: 'Problem Solver',
     subtitle: 'Root cause analysis & step-by-step solutions',
     prompt: 'I have a problem with my website login failing intermittently after deployment. Analyze possible root causes, diagnostic steps, and prevention risks.',
-    icon: <Lightbulb className="w-4 h-4 text-indigo-500" />,
+    icon: <Lightbulb className="w-4 h-4 text-red-500" />,
   },
   {
     title: 'Coding Assistant',
     subtitle: 'HTML, React, TypeScript, Python & SQL',
     prompt: 'Write a clean, parameterized SQL query and TypeScript helper to paginate orders by created_at without missing rows.',
-    icon: <Code2 className="w-4 h-4 text-violet-500" />,
+    icon: <Code2 className="w-4 h-4 text-emerald-500" />,
   },
   {
     title: 'Weather & Forecast',
     subtitle: 'Live temperature, rain probability & advisories',
     prompt: 'What is the weather in Chennai now?',
-    icon: <CloudSun className="w-4 h-4 text-violet-500" />,
+    icon: <CloudSun className="w-4 h-4 text-emerald-500" />,
   },
   {
     title: 'RBI Latest News',
     subtitle: 'Official RBI press releases & notifications',
     prompt: '',
-    icon: <Landmark className="w-4 h-4 text-indigo-500" />,
+    icon: <Landmark className="w-4 h-4 text-red-500" />,
     actionSection: 'rbi_news',
   },
 ];
@@ -519,16 +519,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const renderComposer = () => (
     <form
       onSubmit={handleSubmit}
-      className="w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-sm focus-within:border-indigo-500 dark:focus-within:border-indigo-500 transition-colors"
+      className="w-full rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] shadow-sm focus-within:border-red-500 dark:focus-within:border-red-500 transition-colors"
     >
       {files.length > 0 && (
         <div className="flex flex-wrap gap-2 px-4 pt-3">
           {files.map((f, idx) => (
             <div
               key={`${f.name}-${idx}`}
-              className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+              className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-white/[0.07] text-xs text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-white/15"
             >
-              <FileText className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+              <FileText className="w-3.5 h-3.5 text-red-500 shrink-0" />
               <span className="truncate max-w-[180px]">{f.name}</span>
               <span className="text-slate-400 tabular-nums">{(f.size / 1024).toFixed(0)} KB</span>
               <button
@@ -545,9 +545,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       )}
 
       {voiceDraft !== null && (
-        <div className="mx-3 mt-3 p-3 rounded-xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 space-y-2">
+        <div className="mx-3 mt-3 p-3 rounded-xl border border-red-300 dark:border-red-500/40 bg-red-50/70 dark:bg-red-950/30 space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+            <span className="font-semibold text-red-700 dark:text-red-300">
               Recognized Speech (Editable){detectedVoiceLang ? ` · ${detectedVoiceLang}` : ''}
             </span>
             <button
@@ -565,7 +565,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             rows={2}
             value={voiceDraft}
             onChange={(e) => setVoiceDraft(e.target.value)}
-            className="w-full rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-none"
+            className="w-full rounded-lg border border-red-200 dark:border-red-500/40 bg-white dark:bg-[#0D1014] px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-red-500/70 resize-none"
           />
           <div className="flex flex-wrap justify-end gap-2">
             <button
@@ -577,7 +577,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 setDetectedVoiceLang(null);
                 textareaRef.current?.focus();
               }}
-              className="px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800"
+              className="px-3 py-1 rounded-lg border border-slate-300 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.08]"
             >
               Move to Prompt Box
             </button>
@@ -585,7 +585,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               type="button"
               disabled={loading || !voiceDraft.trim()}
               onClick={() => void handleSubmitVoiceDraft()}
-              className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold"
+              className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white text-xs font-semibold"
             >
               Submit Speech
             </button>
@@ -632,7 +632,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             type="button"
             onClick={() => fileInputRef.current?.click()}
             title="Upload document (PDF, DOCX, XLSX, CSV, TXT)"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
           >
             <Paperclip className="w-4 h-4" />
             <span className="hidden sm:inline">File</span>
@@ -649,7 +649,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             type="button"
             onClick={() => imageInputRef.current?.click()}
             title="Upload image"
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
           >
             <ImageIcon className="w-4 h-4" />
             <span className="hidden sm:inline">Image</span>
@@ -665,7 +665,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
                   listening
                     ? 'bg-red-500/15 text-red-600 dark:text-red-400'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
                 }`}
               >
                 {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -680,7 +680,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   disabled={transcribingAudio}
                   onClick={() => void handleVoiceToggle(true)}
                   title="Record multi-language / mixed speech audio clip"
-                  className="hidden md:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                  className="hidden md:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
                 >
                   Auto-Detect Audio
                 </button>
@@ -694,8 +694,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             title="Toggle automatic Voice Read-Aloud mode"
             className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
               voicePrefs.voiceOutputEnabled
-                ? 'bg-indigo-600/15 text-indigo-600 dark:text-indigo-300'
-                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                ? 'bg-red-600/15 text-red-600 dark:text-red-300'
+                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
             }`}
           >
             {voicePrefs.voiceOutputEnabled ? (
@@ -712,7 +712,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             type="button"
             onClick={() => onNavigateSection('settings')}
             title="Voice language, speed & voice selection settings"
-            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.08]"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>
@@ -737,7 +737,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             <button
               type="submit"
               disabled={isQuotaExceeded || (!input.trim() && files.length === 0)}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:hover:bg-red-600 text-white text-xs font-semibold transition-colors whitespace-nowrap"
             >
               <Send className="w-3.5 h-3.5" />
               Send
@@ -748,7 +748,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {/* Daily AI Usage Indicator */}
       {usage && (
-        <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="px-4 py-2 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
           {isUnlimited ? (
             <span className="font-medium text-emerald-600 dark:text-emerald-400">
               {usage.isAdmin ? 'Administrator Access · Unlimited AI Requests' : 'Daily AI Limit Disabled'}
@@ -804,10 +804,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   alt="Madhu assistant emblem"
                   referrerPolicy="no-referrer"
                   onError={() => setEmblemError(true)}
-                  className="w-16 h-16 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 shadow-lg"
+                  className="w-16 h-16 rounded-2xl object-cover border border-slate-200 dark:border-white/15 shadow-lg"
                 />
               ) : (
-                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-700 flex items-center justify-center text-white text-2xl font-bold">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-red-600 to-emerald-600 flex items-center justify-center text-white text-2xl font-bold">
                   M
                 </div>
               )}
@@ -839,7 +839,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     type="button"
                     disabled={loading}
                     onClick={() => void onRetryLastRequest()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     Retry
@@ -872,7 +872,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       setInput(starter);
                       textareaRef.current?.focus();
                     }}
-                    className="p-4 text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] hover:border-indigo-400 dark:hover:border-indigo-600 transition-colors"
+                    className="p-4 text-left rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] hover:border-red-400 dark:hover:border-red-500 transition-colors"
                   >
                     <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
                       {starter}
@@ -902,7 +902,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         textareaRef.current?.focus();
                       }
                     }}
-                    className="p-4 text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] hover:border-indigo-400 dark:hover:border-indigo-600 transition-colors flex flex-col gap-2"
+                    className="p-4 text-left rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] hover:border-red-400 dark:hover:border-red-500 transition-colors flex flex-col gap-2"
                   >
                     <div className="flex items-center gap-2">
                       {sc.icon}
@@ -940,7 +940,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 {isUser ? (
                   <div className="max-w-[85%] space-y-2">
                     {editingIndex === idx ? (
-                      <div className="w-full min-w-[280px] sm:min-w-[440px] rounded-xl border border-indigo-500 bg-white dark:bg-[#0F172A] p-3 space-y-2">
+                      <div className="w-full min-w-[280px] sm:min-w-[440px] rounded-xl border border-red-500 bg-white dark:bg-[#0B0D10] p-3 space-y-2">
                         <textarea
                           rows={3}
                           value={editValue}
@@ -951,7 +951,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => setEditingIndex(null)}
-                            className="px-3 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                            className="px-3 py-1 text-xs rounded-lg border border-slate-300 dark:border-white/15 text-slate-600 dark:text-slate-300"
                           >
                             Cancel
                           </button>
@@ -969,20 +969,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 });
                               }
                             }}
-                            className="px-3 py-1 text-xs rounded-lg bg-indigo-600 text-white font-medium"
+                            className="px-3 py-1 text-xs rounded-lg bg-red-600 text-white font-medium"
                           >
                             Save & Resubmit
                           </button>
                         </div>
                       </div>
                     ) : (
-                      <div className="group relative rounded-2xl rounded-tr-sm bg-indigo-600 text-white px-4 py-3 text-sm leading-relaxed shadow-sm">
+                      <div className="group relative rounded-2xl rounded-tr-sm bg-red-600 text-white px-4 py-3 text-sm leading-relaxed shadow-sm">
                         {msg.attachments && msg.attachments.length > 0 && (
                           <div className="flex flex-wrap gap-1.5 mb-2">
                             {msg.attachments.map((att, aIdx) => (
                               <span
                                 key={aIdx}
-                                className="inline-flex items-center gap-1 text-[11px] bg-indigo-700/70 px-2 py-0.5 rounded"
+                                className="inline-flex items-center gap-1 text-[11px] bg-black/35 px-2 py-0.5 rounded"
                               >
                                 <FileText className="w-3 h-3" />
                                 {att.filename}
@@ -1009,7 +1009,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   <div className="w-full space-y-2.5">
                     {/* Clean unboxed metadata line (Zero-Pill Rule) */}
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                      <span className="font-semibold text-red-600 dark:text-red-400">
                         Madhu
                       </span>
                       <span aria-hidden="true">·</span>
@@ -1055,12 +1055,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
                     {/* Inline Generated AI Image */}
                     {msg.generatedImage?.dataUrl && (
-                      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-3 space-y-2.5">
+                      <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-3 space-y-2.5">
                         <img
                           src={msg.generatedImage.dataUrl}
                           alt={msg.generatedImage.prompt}
                           referrerPolicy="no-referrer"
-                          className="max-h-[420px] rounded-lg border border-slate-200 dark:border-slate-700 object-contain"
+                          className="max-h-[420px] rounded-lg border border-slate-200 dark:border-white/15 object-contain"
                         />
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                           <span>Ratio {msg.generatedImage.aspectRatio}</span>
@@ -1089,16 +1089,16 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     )}
 
                     {/* Response Surface */}
-                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] px-5 py-4 text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-relaxed prose prose-slate dark:prose-invert max-w-none prose-pre:bg-slate-900 prose-pre:text-slate-100 prose-table:text-xs sm:prose-table:text-sm">
+                    <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] px-5 py-4 text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-relaxed prose prose-slate dark:prose-invert max-w-none prose-pre:bg-slate-900 prose-pre:text-slate-100 prose-table:text-xs sm:prose-table:text-sm">
                       {displayedText ? (
                         <ReactMarkdown remarkPlugins={[remarkGfm]}>{displayedText}</ReactMarkdown>
                       ) : (
                         <div className="space-y-2">
-                          <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                          <div className="text-xs font-medium text-red-600 dark:text-red-400">
                             {streamingStage || 'Madhu is thinking...'}
                           </div>
-                          <div className="h-3 w-3/4 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
-                          <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                          <div className="h-3 w-3/4 rounded bg-slate-200 dark:bg-white/[0.07] animate-pulse" />
+                          <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-white/[0.07] animate-pulse" />
                         </div>
                       )}
                     </div>
@@ -1108,8 +1108,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       playbackState.status !== 'idle' &&
                       playbackState.activeSentenceIndex >= 0 &&
                       playbackState.sentences[playbackState.activeSentenceIndex] && (
-                        <div className="rounded-lg border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/80 dark:bg-indigo-950/30 px-3.5 py-2 text-xs text-slate-800 dark:text-slate-200 space-y-1">
-                          <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        <div className="rounded-lg border border-red-200 dark:border-red-500/40/80 bg-red-50/80 dark:bg-red-950/30 px-3.5 py-2 text-xs text-slate-800 dark:text-slate-200 space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-semibold text-red-600 dark:text-red-400">
                             <span>
                               Now Reading · Sentence {playbackState.activeSentenceIndex + 1} of{' '}
                               {playbackState.sentences.length}
@@ -1132,7 +1132,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => downloadDocx(msg.artifact as Parameters<typeof downloadDocx>[0])}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
                           >
                             <Download className="w-3.5 h-3.5" />
                             Download DOCX ({msg.artifact.filename})
@@ -1152,7 +1152,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => downloadPptx(msg.artifact as Parameters<typeof downloadPptx>[0])}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
                           >
                             <Download className="w-3.5 h-3.5" />
                             Download PPTX ({msg.artifact.filename})
@@ -1185,7 +1185,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               await onSaveArtifactToFiles(msg.artifact, displayedText.slice(0, 400));
                               setSavingFileId(null);
                             }}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
                           >
                             <Bookmark className="w-3.5 h-3.5" />
                             {savingFileId === msg.id ? 'Saving...' : 'Save to Files'}
@@ -1195,7 +1195,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => onNavigateSection('pdf_tools')}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
                           >
                             <FileEdit className="w-3.5 h-3.5" />
                             Open PDF Tools Studio
@@ -1205,7 +1205,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => onNavigateSection('image_creator')}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
                           >
                             <Sparkles className="w-3.5 h-3.5" />
                             Open Image Creator
@@ -1225,7 +1225,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                               onClick={() =>
                                 playbackState.status === 'playing' ? onPauseSpeech() : onResumeSpeech()
                               }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-600/12 text-indigo-600 dark:text-indigo-300 font-medium transition-colors whitespace-nowrap"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-red-600/12 text-red-600 dark:text-red-300 font-medium transition-colors whitespace-nowrap"
                             >
                               {playbackState.status === 'playing' ? (
                                 <Pause className="w-3.5 h-3.5" />
@@ -1237,7 +1237,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             <button
                               type="button"
                               onClick={() => onSpeakMessage(msg.id, displayedText)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
                               Replay
@@ -1255,7 +1255,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => onSpeakMessage(msg.id, displayedText)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
                           >
                             <Volume2 className="w-3.5 h-3.5" />
                             Listen
@@ -1265,7 +1265,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={() => handleCopy(msg.id, displayedText)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
                         >
                           {copiedId === msg.id ? (
                             <Check className="w-3.5 h-3.5 text-emerald-500" />
@@ -1294,7 +1294,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 });
                               }
                             }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
                             Regenerate
@@ -1311,7 +1311,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                 actionType: 'continue',
                               })
                             }
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
                           >
                             <FastForward className="w-3.5 h-3.5" />
                             Continue
@@ -1323,7 +1323,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         type="button"
                         onClick={() => onFeedback(msg.id, 'up')}
                         aria-label="Helpful"
-                        className={`p-1.5 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors ${
+                        className={`p-1.5 rounded-md hover:bg-slate-200/70 dark:hover:bg-white/[0.08] transition-colors ${
                           msg.feedback === 'up' ? 'text-emerald-500' : ''
                         }`}
                       >
@@ -1334,7 +1334,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         type="button"
                         onClick={() => onFeedback(msg.id, 'down')}
                         aria-label="Not helpful"
-                        className={`p-1.5 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors ${
+                        className={`p-1.5 rounded-md hover:bg-slate-200/70 dark:hover:bg-white/[0.08] transition-colors ${
                           msg.feedback === 'down' ? 'text-red-500' : ''
                         }`}
                       >
@@ -1350,7 +1350,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             `Madhu_${msg.taskType || 'response'}.pdf`
                           )
                         }
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
                       >
                         <Download className="w-3.5 h-3.5" />
                         PDF
@@ -1361,7 +1361,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         onClick={() =>
                           downloadTxt(displayedText, `Madhu_${msg.taskType || 'response'}.txt`)
                         }
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap"
                       >
                         <BookOpen className="w-3.5 h-3.5" />
                         TXT
@@ -1396,8 +1396,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={onToggleSaveChat}
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap ${
-                          isSavedChat ? 'text-indigo-500 font-medium' : ''
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-slate-200/70 dark:hover:bg-white/[0.08] transition-colors whitespace-nowrap ${
+                          isSavedChat ? 'text-red-500 font-medium' : ''
                         }`}
                       >
                         <Bookmark className="w-3.5 h-3.5" />
@@ -1412,12 +1412,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           })}
 
           {loading && !streamingMessageId && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] px-5 py-4 space-y-2">
-              <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] px-5 py-4 space-y-2">
+              <div className="text-xs font-medium text-red-600 dark:text-red-400">
                 {streamingStage || 'Madhu is thinking...'}
               </div>
-              <div className="h-3 w-3/4 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
-              <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
+              <div className="h-3 w-3/4 rounded bg-slate-200 dark:bg-white/[0.07] animate-pulse" />
+              <div className="h-3 w-1/2 rounded bg-slate-200 dark:bg-white/[0.07] animate-pulse" />
             </div>
           )}
 
@@ -1435,7 +1435,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     type="button"
                     disabled={loading}
                     onClick={() => void onRetryLastRequest()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     Retry
@@ -1458,7 +1458,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       </div>
 
       {/* Bottom Sticky Composer */}
-      <div className="border-t border-slate-200 dark:border-slate-800/80 bg-slate-50/90 dark:bg-[#070B16]/95 backdrop-blur px-4 sm:px-8 py-3">
+      <div className="border-t border-slate-200 dark:border-white/10 bg-slate-50/90 dark:bg-[#050607]/95 backdrop-blur px-4 sm:px-8 py-3">
         <div className="max-w-3xl mx-auto">{renderComposer()}</div>
       </div>
     </div>

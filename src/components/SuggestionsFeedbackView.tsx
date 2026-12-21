@@ -28,7 +28,7 @@ interface SuggestionsFeedbackViewProps {
 const STATUS_BADGE: Record<SuggestionItem['status'], { label: string; className: string }> = {
   pending: { label: 'Pending Review', className: 'text-amber-600 dark:text-amber-400' },
   approved: { label: 'Approved', className: 'text-emerald-600 dark:text-emerald-400' },
-  implemented: { label: 'Implemented', className: 'text-indigo-600 dark:text-indigo-400' },
+  implemented: { label: 'Implemented', className: 'text-red-600 dark:text-red-400' },
   rejected: { label: 'Declined', className: 'text-slate-500 dark:text-slate-400' },
 };
 
@@ -214,9 +214,9 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
   return (
     <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
       <div className="max-w-3xl mx-auto space-y-6">
-        <div className="border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="border-b border-slate-200 dark:border-white/10 pb-4">
           <div className="flex items-center gap-2">
-            <MessageSquarePlus className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+            <MessageSquarePlus className="w-5 h-5 text-red-600 dark:text-red-400" />
             <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
               Suggestions &amp; Continuous Improvement
             </h1>
@@ -229,7 +229,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
         {/* Submission Form */}
         <form
           onSubmit={handleSubmit}
-          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-3"
+          className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-3"
         >
           <label
             htmlFor="suggestion-input"
@@ -244,7 +244,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
             value={suggestionText}
             onChange={(e) => setSuggestionText(e.target.value)}
             placeholder="Example: Provide shorter bullet-point summaries first before detailed tables, or add more Tamil conversational examples..."
-            className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/80 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-none"
+            className="w-full rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0D1014]/90 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-red-500/70 resize-none"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -256,7 +256,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
             <button
               type="submit"
               disabled={submitting || suggestionText.trim().length < 3}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold transition-colors"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white text-xs font-semibold transition-colors"
             >
               <Send className="w-3.5 h-3.5" />
               {submitting ? 'Submitting...' : 'Submit Suggestion'}
@@ -275,7 +275,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
         </form>
 
         {/* My Submitted Suggestions */}
-        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-3">
+        <section className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
               My Submitted Suggestions
@@ -298,7 +298,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
                 return (
                   <div
                     key={item.id}
-                    className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 space-y-1.5"
+                    className="rounded-lg border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-[#0D1014]/60 p-3.5 space-y-1.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-medium text-slate-500 dark:text-slate-400 capitalize">
@@ -308,7 +308,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
                     </div>
                     <p className="text-sm text-slate-800 dark:text-slate-100">{item.suggestion}</p>
                     {item.adminNote && (
-                      <p className="text-xs text-indigo-600 dark:text-indigo-400">
+                      <p className="text-xs text-red-600 dark:text-red-400">
                         Admin Note: {item.adminNote}
                       </p>
                     )}
@@ -325,10 +325,10 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
 
         {/* Administrator Moderation Queue */}
         {isVerifiedAdmin && (
-          <section className="rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-white dark:bg-[#0F172A] p-5 space-y-4">
+          <section className="rounded-xl border border-red-200 dark:border-red-500/60 bg-white dark:bg-[#0B0D10] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Shield className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <Shield className="w-4 h-4 text-red-600 dark:text-red-400" />
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                   Administrator Review Queue
                 </h2>
@@ -337,7 +337,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
                 value={adminFilter}
                 onChange={(e) => setAdminFilter(e.target.value)}
                 aria-label="Filter suggestions by status"
-                className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                className="px-2.5 py-1 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0D1014] text-slate-800 dark:text-slate-200"
               >
                 <option value="pending">Pending</option>
                 <option value="approved">Approved</option>
@@ -356,7 +356,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
                 {adminItems.map((item) => (
                   <div
                     key={item.id}
-                    className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-2.5"
+                    className="rounded-lg border border-slate-200 dark:border-white/10 p-4 space-y-2.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-medium text-slate-500 dark:text-slate-400">
@@ -376,7 +376,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
                           setRoutingHints((prev) => ({ ...prev, [item.id]: e.target.value }))
                         }
                         placeholder="Approved response-style hint (safe, read-only)"
-                        className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                        className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0D1014] text-slate-800 dark:text-slate-200"
                       />
                       <input
                         type="text"
@@ -385,7 +385,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
                           setAdminNotes((prev) => ({ ...prev, [item.id]: e.target.value }))
                         }
                         placeholder="Admin note for submitter (optional)"
-                        className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                        className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-[#0D1014] text-slate-800 dark:text-slate-200"
                       />
                     </div>
 
@@ -403,7 +403,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
                         type="button"
                         disabled={moderatingId === item.id}
                         onClick={() => void handleModerate(item, 'implemented')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-medium"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                         Mark Implemented
@@ -412,7 +412,7 @@ export const SuggestionsFeedbackView: React.FC<SuggestionsFeedbackViewProps> = (
                         type="button"
                         disabled={moderatingId === item.id}
                         onClick={() => void handleModerate(item, 'rejected')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-white/15 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08] text-xs font-medium"
                       >
                         <XCircle className="w-3.5 h-3.5" />
                         Reject

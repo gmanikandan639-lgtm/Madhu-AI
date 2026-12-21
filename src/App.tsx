@@ -188,10 +188,17 @@ function MainApp() {
   }, []);
 
   const openAdminPortal = useCallback(() => {
-    if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/admin')) {
-      window.history.pushState({}, '', '/admin');
+    const target = authUser?.isAdmin ? '/admin' : '/admin/login';
+    if (typeof window !== 'undefined' && window.location.pathname !== target) {
+      window.history.pushState({}, '', target);
     }
     setIsAdminRoute(true);
+  }, [authUser?.isAdmin]);
+
+  const handleAdminRouteSync = useCallback((target: '/admin' | '/admin/login') => {
+    if (typeof window !== 'undefined' && window.location.pathname !== target) {
+      window.history.replaceState({}, '', target);
+    }
   }, []);
 
   const closeAdminPortal = useCallback(() => {
@@ -840,6 +847,7 @@ function MainApp() {
     return (
       <AdminPortalView
         onBackToApp={closeAdminPortal}
+        onRouteChange={handleAdminRouteSync}
         onAuthChanged={() => {
           void refreshUsage();
         }}
@@ -848,7 +856,7 @@ function MainApp() {
   }
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-slate-50 dark:bg-[#070B16] text-slate-900 dark:text-slate-100">
+    <div className="h-screen w-screen overflow-hidden flex madhu-cyber-canvas text-neutral-900 dark:text-neutral-100">
       <Sidebar
         activeSection={activeSection}
         onSelectSection={(sec) => {
@@ -872,24 +880,28 @@ function MainApp() {
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        <header className="h-14 shrink-0 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800/80 bg-white/80 dark:bg-[#090E1D]/90 backdrop-blur flex items-center justify-between gap-4 relative z-20">
+        <header className="h-14 shrink-0 px-4 sm:px-6 border-b border-neutral-200 dark:border-white/10 madhu-glass flex items-center justify-between gap-4 relative z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="lg:hidden p-2 rounded-lg text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-white/10"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm font-medium truncate">
-              <span className="font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+              <span
+                className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(34,197,94,0.85)] shrink-0"
+                aria-hidden="true"
+              />
+              <span className="font-bold tracking-tight text-neutral-900 dark:text-white whitespace-nowrap font-display">
                 Madhu
               </span>
-              <span className="text-slate-400" aria-hidden="true">
+              <span className="text-neutral-400 dark:text-neutral-600" aria-hidden="true">
                 /
               </span>
-              <span className="text-slate-500 dark:text-slate-400 truncate">
+              <span className="text-neutral-500 dark:text-neutral-400 truncate">
                 {sectionTitleMap[activeSection]}
               </span>
             </div>
@@ -900,14 +912,14 @@ function MainApp() {
               <button
                 type="button"
                 onClick={() => setActiveSection('settings')}
-                className={`hidden sm:inline-flex items-center text-xs tabular-nums whitespace-nowrap ${
+                className={`hidden sm:inline-flex items-center text-xs tabular-nums whitespace-nowrap transition-colors ${
                   usage.unlimited || usage.isAdmin
-                    ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
                     : usage.remainingDaily <= 0
                       ? 'text-red-600 dark:text-red-400 font-semibold'
                       : usage.remainingDaily <= 3
-                        ? 'text-amber-600 dark:text-amber-400 font-medium'
-                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        ? 'text-red-500 dark:text-red-300 font-medium'
+                        : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
                 }`}
               >
                 {usage.unlimited || usage.isAdmin
@@ -927,8 +939,8 @@ function MainApp() {
               }
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
                 voicePrefs.voiceOutputEnabled
-                  ? 'border-indigo-500/60 bg-indigo-600/12 text-indigo-600 dark:text-indigo-300'
-                  : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                  : 'border-neutral-200 dark:border-white/12 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-white/5'
               }`}
             >
               {voicePrefs.voiceOutputEnabled ? (
@@ -945,9 +957,9 @@ function MainApp() {
               type="button"
               onClick={() => handleToggleTheme(theme === 'dark' ? 'light' : 'dark')}
               aria-label="Toggle color theme"
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-2 rounded-lg border border-neutral-200 dark:border-white/12 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-white/5 transition-colors"
             >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {theme === 'dark' ? <Sun className="w-4 h-4 text-red-400" /> : <Moon className="w-4 h-4" />}
             </button>
           </div>
         </header>
@@ -1065,11 +1077,6 @@ function MainApp() {
           />
         )}
 
-        <footer className="shrink-0 px-4 sm:px-6 py-1.5 border-t border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-[#090E1D]/90 flex items-center justify-end">
-          <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-            Created by Manikandan Ganesan
-          </span>
-        </footer>
       </div>
     </div>
   );

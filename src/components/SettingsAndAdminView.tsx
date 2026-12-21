@@ -109,7 +109,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
   return (
     <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
       <div className="max-w-3xl mx-auto space-y-6">
-        <div className="border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="border-b border-slate-200 dark:border-white/10 pb-4">
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
             Settings &amp; Voice Preferences
           </h1>
@@ -119,12 +119,12 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Public Access Summary */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-2">
+        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <span className="text-sm font-semibold text-slate-900 dark:text-white">
               Open Public Access · Project {FIREBASE_PROJECT_ID}
             </span>
-            <span className="text-xs font-mono text-indigo-600 dark:text-indigo-400 tabular-nums">
+            <span className="text-xs font-mono text-red-600 dark:text-red-400 tabular-nums">
               {usage?.unlimited || authUser?.isAdmin
                 ? 'Unlimited (Admin)'
                 : `Used: ${used} / ${limit} · Remaining: ${remaining}`}
@@ -136,10 +136,10 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Module 1: Voice Assistant Preferences */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-4">
+        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Volume2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <Volume2 className="w-4 h-4 text-red-600 dark:text-red-400" />
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Voice Assistant Preferences
               </h2>
@@ -148,16 +148,16 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
               type="button"
               disabled={savingVoice}
               onClick={() => void handleSaveVoiceSettings()}
-              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium transition-colors"
+              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-medium transition-colors"
             >
               {savingVoice ? 'Saving...' : 'Save Voice Settings'}
             </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-            <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3 cursor-pointer">
+            <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-white/10 p-3 cursor-pointer">
               <div className="flex items-center gap-2">
-                <Mic className="w-4 h-4 text-indigo-500 shrink-0" />
+                <Mic className="w-4 h-4 text-red-500 shrink-0" />
                 <div>
                   <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                     Voice Input (Mic)
@@ -173,13 +173,13 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
                 onChange={(e) =>
                   onUpdateVoicePrefs({ ...voicePrefs, voiceInputEnabled: e.target.checked })
                 }
-                className="w-4 h-4 accent-indigo-600"
+                className="w-4 h-4 accent-emerald-500"
               />
             </label>
 
-            <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3 cursor-pointer">
+            <label className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-white/10 p-3 cursor-pointer">
               <div className="flex items-center gap-2">
-                <Volume2 className="w-4 h-4 text-violet-500 shrink-0" />
+                <Volume2 className="w-4 h-4 text-emerald-500 shrink-0" />
                 <div>
                   <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                     Voice Output Mode
@@ -199,12 +199,12 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
                     autoReadResponses: true,
                   })
                 }
-                className="w-4 h-4 accent-indigo-600"
+                className="w-4 h-4 accent-emerald-500"
               />
             </label>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100 dark:border-white/10">
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Voice Language (Input &amp; Speech)
@@ -214,7 +214,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
                 onChange={(e) =>
                   onUpdateVoicePrefs({ ...voicePrefs, voiceLanguage: e.target.value })
                 }
-                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-800 dark:text-slate-200"
               >
                 {VOICE_LANGUAGE_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -233,7 +233,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
                 onChange={(e) =>
                   onUpdateVoicePrefs({ ...voicePrefs, voiceName: e.target.value })
                 }
-                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-800 dark:text-slate-200"
               >
                 <option value="">System Default (Auto-Match Language)</option>
                 {voices.map((v) => (
@@ -245,13 +245,13 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2 border-t border-slate-100 dark:border-white/10">
             <div className="flex-1 space-y-1">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-slate-700 dark:text-slate-300">
                   Speech Speed
                 </span>
-                <span className="font-mono text-indigo-600 dark:text-indigo-400 tabular-nums">
+                <span className="font-mono text-red-600 dark:text-red-400 tabular-nums">
                   {voicePrefs.speechRate.toFixed(2)}x
                 </span>
               </div>
@@ -267,7 +267,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
                     speechRate: Number(e.target.value),
                   })
                 }
-                className="w-full accent-indigo-600"
+                className="w-full accent-emerald-500"
               />
             </div>
 
@@ -281,7 +281,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
                     preferNaturalServerVoice: e.target.checked,
                   })
                 }
-                className="w-4 h-4 accent-indigo-600"
+                className="w-4 h-4 accent-emerald-500"
               />
               Prefer Gemini Server Voice (with browser fallback)
             </label>
@@ -296,7 +296,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Appearance & Language */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-4">
+        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-4">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
             Appearance &amp; Language
           </h2>
@@ -304,10 +304,10 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
             <div>
               <div className="text-sm font-medium text-slate-800 dark:text-slate-200">Theme</div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                Switch between Deep Navy Dark and Crisp Light mode
+                Switch between Futuristic Dark (Red / Green / Black) and Crisp Light mode
               </div>
             </div>
-            <div className="flex gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900">
+            <div className="flex gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0D1014]">
               <button
                 type="button"
                 onClick={() => onToggleTheme('dark')}
@@ -335,7 +335,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-white/10">
             <div>
               <div className="text-sm font-medium text-slate-800 dark:text-slate-200">
                 Preferred Output Language
@@ -347,7 +347,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
             <select
               value={preferredLanguage}
               onChange={(e) => onChangeLanguage(e.target.value)}
-              className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+              className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-800 dark:text-slate-200"
             >
               <option value="Auto">Auto (Match Prompt)</option>
               <option value="English">English</option>
@@ -360,10 +360,10 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
         </div>
 
         {/* Dedicated Administrator Portal Entry */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-3">
+        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Shield className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <Shield className="w-4 h-4 text-red-600 dark:text-red-400" />
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Administrator Access
               </h2>
@@ -383,7 +383,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={onOpenAdminPortal}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition-colors"
             >
               <LogIn className="w-3.5 h-3.5" />
               {authUser?.isAdmin ? 'Open Admin Dashboard' : 'Open Admin Login'}
@@ -392,7 +392,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 onClick={() => void signOutFirebase()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-white/15 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08]"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 Sign Out ({authUser.email})
@@ -403,21 +403,21 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
 
         {/* Response Speed & Model Telemetry */}
         {metrics && (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-3">
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-3">
             <div className="flex items-center gap-2">
-              <Gauge className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <Gauge className="w-4 h-4 text-red-600 dark:text-red-400" />
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Response Speed &amp; Model Telemetry
               </h2>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="rounded-lg bg-slate-50 dark:bg-slate-900/60 p-3 border border-slate-200/70 dark:border-slate-800">
+              <div className="rounded-lg bg-slate-50 dark:bg-[#0D1014]/70 p-3 border border-slate-200/70 dark:border-white/10">
                 <div className="text-slate-500 dark:text-slate-400">Avg First Token</div>
                 <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
                   {metrics.avgTtftMs !== null ? `${(metrics.avgTtftMs / 1000).toFixed(2)}s` : '—'}
                 </div>
               </div>
-              <div className="rounded-lg bg-slate-50 dark:bg-slate-900/60 p-3 border border-slate-200/70 dark:border-slate-800">
+              <div className="rounded-lg bg-slate-50 dark:bg-[#0D1014]/70 p-3 border border-slate-200/70 dark:border-white/10">
                 <div className="text-slate-500 dark:text-slate-400">Avg 1st Sentence</div>
                 <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
                   {metrics.avgFirstSentenceMs !== null
@@ -425,13 +425,13 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
                     : '—'}
                 </div>
               </div>
-              <div className="rounded-lg bg-slate-50 dark:bg-slate-900/60 p-3 border border-slate-200/70 dark:border-slate-800">
+              <div className="rounded-lg bg-slate-50 dark:bg-[#0D1014]/70 p-3 border border-slate-200/70 dark:border-white/10">
                 <div className="text-slate-500 dark:text-slate-400">Avg Total Time</div>
                 <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
                   {metrics.avgTotalMs !== null ? `${(metrics.avgTotalMs / 1000).toFixed(2)}s` : '—'}
                 </div>
               </div>
-              <div className="rounded-lg bg-slate-50 dark:bg-slate-900/60 p-3 border border-slate-200/70 dark:border-slate-800">
+              <div className="rounded-lg bg-slate-50 dark:bg-[#0D1014]/70 p-3 border border-slate-200/70 dark:border-white/10">
                 <div className="text-slate-500 dark:text-slate-400">Cache Hits / Err %</div>
                 <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
                   {metrics.cacheHitCount} / {metrics.errorRatePct}%
@@ -442,7 +442,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
         )}
 
         {/* Local Storage Clear */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-3">
+        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <div className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -459,7 +459,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
                   setClearedNotice(false);
                   setConfirmClear(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-white/15 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Clear Local Data
@@ -469,7 +469,7 @@ export const SettingsAndAdminView: React.FC<SettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmClear(false)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/15 text-xs text-slate-600 dark:text-slate-300"
                 >
                   Cancel
                 </button>

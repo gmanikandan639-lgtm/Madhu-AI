@@ -3,10 +3,10 @@ import { Sparkles, Download, AlertCircle, Palette } from 'lucide-react';
 import { generateImageApi } from '../services/apiClient';
 
 const PALETTES = [
-  { id: 'navy', label: 'Deep Navy & Indigo', bg1: '#090F24', bg2: '#312E81', text: '#F8FAFC', accent: '#818CF8' },
-  { id: 'violet', label: 'Midnight Violet', bg1: '#160B2E', bg2: '#5B21B6', text: '#FAF5FF', accent: '#C4B5FD' },
-  { id: 'emerald', label: 'Forest Slate', bg1: '#061A17', bg2: '#065F46', text: '#ECFDF5', accent: '#34D399' },
-  { id: 'clean', label: 'Swiss Light Editorial', bg1: '#F8FAFC', bg2: '#E2E8F0', text: '#0F172A', accent: '#4F46E5' },
+  { id: 'cyber', label: 'Obsidian Red & Green', bg1: '#050607', bg2: '#3B0A0A', text: '#F5F5F5', accent: '#22C55E' },
+  { id: 'crimson', label: 'Crimson Carbon', bg1: '#09090B', bg2: '#7F1D1D', text: '#FFFFFF', accent: '#EF4444' },
+  { id: 'emerald', label: 'Matrix Emerald', bg1: '#04120B', bg2: '#14532D', text: '#ECFDF5', accent: '#22C55E' },
+  { id: 'clean', label: 'Crisp Light Editorial', bg1: '#F8FAFC', bg2: '#E2E8F0', text: '#111827', accent: '#DC2626' },
 ];
 
 export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowImageGen = true }) => {
@@ -89,7 +89,7 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
   return (
     <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
       <div className="max-w-5xl mx-auto space-y-8">
-        <div className="border-b border-slate-200 dark:border-slate-800 pb-4">
+        <div className="border-b border-slate-200 dark:border-white/10 pb-4">
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
             Image & Marketing Creative Studio
           </h1>
@@ -101,17 +101,17 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
         {/* AI Image Generation Panel */}
         <form
           onSubmit={handleGenerateAiImage}
-          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-4"
+          className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-4"
         >
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-indigo-500" />
+              <Sparkles className="w-4 h-4 text-red-500" />
               AI Illustration & Poster Generator
             </h2>
             <select
               value={aspectRatio}
               onChange={(e) => setAspectRatio(e.target.value)}
-              className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+              className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-800 dark:text-slate-200"
             >
               <option value="1:1">1:1 Square</option>
               <option value="16:9">16:9 Banner</option>
@@ -127,12 +127,12 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder="Describe an illustration, marketing banner, or educational graphic..."
-              className="flex-1 px-4 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="flex-1 px-4 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-red-500/70"
             />
             <button
               type="submit"
               disabled={loading || !prompt.trim()}
-              className="px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap"
+              className="px-5 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap"
             >
               {loading ? 'Generating...' : 'Generate Image'}
             </button>
@@ -151,7 +151,7 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
                 src={generatedUrl}
                 alt={prompt}
                 referrerPolicy="no-referrer"
-                className="max-h-[420px] rounded-xl border border-slate-200 dark:border-slate-700 object-contain"
+                className="max-h-[420px] rounded-xl border border-slate-200 dark:border-white/15 object-contain"
               />
               <button
                 type="button"
@@ -166,11 +166,11 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
         </form>
 
         {/* Free-Tier Graphic & Banner Builder */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-5 space-y-5">
+        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0B0D10] p-5 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-                <Palette className="w-4 h-4 text-violet-500" />
+                <Palette className="w-4 h-4 text-emerald-500" />
                 Instant Marketing Banner & Poster Designer (Free Tier)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -180,7 +180,7 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
             <button
               type="button"
               onClick={downloadPosterPng}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-medium whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               Export PNG Banner
@@ -197,7 +197,7 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
                   type="text"
                   value={posterTag}
                   onChange={(e) => setPosterTag(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-900 dark:text-slate-100"
                 />
               </div>
               <div>
@@ -208,7 +208,7 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
                   type="text"
                   value={posterTitle}
                   onChange={(e) => setPosterTitle(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-900 dark:text-slate-100"
                 />
               </div>
               <div>
@@ -219,7 +219,7 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
                   type="text"
                   value={posterSubtitle}
                   onChange={(e) => setPosterSubtitle(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0D1014] text-slate-900 dark:text-slate-100"
                 />
               </div>
               <div>
@@ -234,8 +234,8 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
                       onClick={() => setSelectedPalette(pal)}
                       className={`px-3 py-2 rounded-lg text-left text-xs border transition-colors ${
                         selectedPalette.id === pal.id
-                          ? 'border-indigo-500 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 font-medium'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          ? 'border-red-500 bg-red-500/10 text-red-600 dark:text-red-300 font-medium'
+                          : 'border-slate-200 dark:border-white/15 text-slate-600 dark:text-slate-300'
                       }`}
                     >
                       {pal.label}
@@ -249,7 +249,7 @@ export const ImageCreatorView: React.FC<{ allowImageGen?: boolean }> = ({ allowI
               <svg
                 ref={svgRef}
                 viewBox="0 0 1200 675"
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm"
+                className="w-full rounded-xl border border-slate-200 dark:border-white/15 shadow-sm"
               >
                 <defs>
                   <linearGradient id="bannerBg" x1="0" y1="0" x2="1" y2="1">
